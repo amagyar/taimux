@@ -1,0 +1,62 @@
+version: 2
+project_name: taimux
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: taimux
+    main: ./cmd/taimux
+    binary: taimux
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/adev/taimux/internal/version.Version={{.Version}}
+      - -X github.com/adev/taimux/internal/version.Commit={{.Commit}}
+      - -X github.com/adev/taimux/internal/version.Date={{.Date}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- .Os }}_
+      {{- .Arch }}
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+brews:
+  - name: taimux
+    repository:
+      owner: taimux
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: "https://github.com/taimux/taimux"
+    description: "Agent-ergonomic terminal multiplexer CLI and MCP server powered by tmux"
+    license: "MIT"
+    dependencies:
+      - name: tmux
+    install: |
+      bin.install "taimux"
+    test: |
+      system "#{bin}/taimux", "version"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"

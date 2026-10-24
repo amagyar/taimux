@@ -184,3 +184,21 @@ func (c *Client) KillAll(ctx context.Context) error {
 	}
 	return nil
 }
+
+// SetSessionOption stores a custom user option (e.g. "@taimux_record_dir") on a session's window.
+func (c *Client) SetSessionOption(ctx context.Context, name, option, value string) error {
+	_, stderr, err := c.run(ctx, false, "set-option", "-w", "-t", "="+name+":", option, value)
+	if err != nil {
+		return fmt.Errorf("tmux set-option %s failed: %w (%s)", option, err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+// GetSessionOption reads a custom user option from a session, returning "" if unset.
+func (c *Client) GetSessionOption(ctx context.Context, name, option string) string {
+	stdout, _, err := c.run(ctx, false, "display-message", "-p", "-t", "="+name+":", "#{"+option+"}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(stdout)
+}

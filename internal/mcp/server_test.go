@@ -52,13 +52,14 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 		t.Fatalf("expected 2 JSON-RPC responses (notification ignored), got %d:\n%s", len(lines), out.String())
 	}
 
-	// Verify tools/list contains all 6 tools
+	// Verify tools/list contains all 7 tools
 	for _, wantTool := range []string{
 		"taimux_start",
 		"taimux_list",
 		"taimux_kill",
 		"taimux_exec",
 		"taimux_send",
+		"taimux_mouse",
 		"taimux_capture",
 	} {
 		if !strings.Contains(lines[1], wantTool) {
@@ -144,5 +145,42 @@ func TestMCPToolsCallWithScreenshot(t *testing.T) {
 	})
 	if killResp.Error != nil {
 		t.Fatalf("taimux_kill failed: %+v", killResp.Error)
+	}
+
+	// 5. Start a mouse-listening session and invoke taimux_mouse with screenshot: true
+	startMouseResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`5`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_start","arguments":{"name":"mcp-mouse","cols":120,"rows":36,"command":"stty -icanon -echo min 1 time 0; printf 'MCP_MOUSE_READY\\n'; cat -u -v"}}`),
+	})
+	if startMouseResp.Error != nil {
+		t.Fatalf("taimux_start mcp-mouse failed: %+v", startMouseResp.Error)
+	}
+	_ = srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`6`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"mcp-mouse","wait_for":"MCP_MOUSE_READY"}}`),
+	})
+
+	mouseResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`7`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_mouse","arguments":{"name":"mcp-mouse","action":"click","col":12,"row":4,"wait_for":"\\^\\[\\[<0;13;5M\\^\\[\\[<0;13;5m","screenshot":true,"ruler":true}}`),
+	})
+	mouseRes, ok := mouseResp.Result.(CallToolResult)
+	if !ok || mouseRes.IsError {
+		t.Fatalf("unexpected taimux_mouse result: %+v", mouseResp.Result)
+	}
+	if len(mouseRes.Content) != 2 {
+		t.Fatalf("expected 2 content blocks from taimux_mouse (text + image/png), got %d", len(mouseRes.Content))
+	}
+	if mouseRes.Content[0].Type != "text" || !strings.Contains(mouseRes.Content[0].Text, "^[[<0;13;5M^[[<0;13;5m") {
+		t.Fatalf("unexpected taimux_mouse text block: %+v", mouseRes.Content[0])
+	}
+	if mouseRes.Content[1].Type != "image" || mouseRes.Content[1].MimeType != "image/png" {
+		t.Fatalf("unexpected taimux_mouse image block: %+v", mouseRes.Content[1])
 	}
 }

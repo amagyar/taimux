@@ -1,0 +1,16 @@
+{
+  "name": "@taimux/cli-linux-x64",
+  "version": "0.1.0",
+  "description": "Linux x64 binary for taimux",
+  "license": "MIT",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/taimux"
+  ],
+  "preferUnplugged": true
+}

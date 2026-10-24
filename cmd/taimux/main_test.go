@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adev/taimux/internal/recorder"
 	"github.com/adev/taimux/internal/tmux"
+	"github.com/adev/taimux/internal/version"
 )
 
 func requireUnixSocketForCLI(t *testing.T) {
@@ -39,6 +41,28 @@ func executeCLI(args ...string) (string, string, error) {
 	cmd.SetArgs(args)
 	err := cmd.Execute()
 	return stdout.String(), stderr.String(), err
+}
+
+func TestVersionCommandAndFlag(t *testing.T) {
+	flagOut, _, err := executeCLI("--version")
+	if err != nil {
+		t.Fatalf("--version failed: %v", err)
+	}
+	if !strings.Contains(flagOut, "taimux "+version.Version) {
+		t.Fatalf("unexpected --version output: %q", flagOut)
+	}
+
+	jsonOut, _, err := executeCLI("version", "--format", "json")
+	if err != nil {
+		t.Fatalf("version --format json failed: %v", err)
+	}
+	var info version.BuildInfo
+	if err := json.Unmarshal([]byte(jsonOut), &info); err != nil {
+		t.Fatalf("unmarshal version json failed: %v (output=%q)", err, jsonOut)
+	}
+	if info.Version != version.Version || info.GoVersion == "" || info.OS == "" || info.Arch == "" {
+		t.Fatalf("unexpected BuildInfo: %+v", info)
+	}
 }
 
 func TestDoctorCommand(t *testing.T) {
@@ -148,6 +172,79 @@ func TestCLIExecSendAndCaptureJSONAndText(t *testing.T) {
 	}
 }
 
+func TestCLIClickDragScrollAndOutOfBounds(t *testing.T) {
+	requireUnixSocketForCLI(t)
+	socket := fmt.Sprintf("taimux-cli-mouse-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	if _, stderr, err := executeCLI(
+		"--socket", socket,
+		"start", "ui",
+		"--cols", "120", "--rows", "36",
+		"--cmd", "stty -icanon -echo min 1 time 0; printf 'MOUSE_CLI_READY\\n'; cat -u -v",
+	); err != nil {
+		t.Fatalf("start failed: %v (%s)", err, stderr)
+	}
+
+	if _, stderr, err := executeCLI("--socket", socket, "capture", "ui", "--wait-for", "MOUSE_CLI_READY"); err != nil {
+		t.Fatalf("wait for MOUSE_CLI_READY failed: %v (%s)", err, stderr)
+	}
+
+	// 1. Out-of-bounds coordinates rejected with descriptive error
+	_, _, err := executeCLI("--socket", socket, "click", "ui", "150", "40")
+	if err == nil || !strings.Contains(err.Error(), "(150, 40)") || !strings.Contains(err.Error(), "120x36") {
+		t.Fatalf("expected out-of-bounds error for (150, 40) on 120x36, got: %v", err)
+	}
+
+	// 2. Click at (24, 8)
+	clickOut, stderr, err := executeCLI(
+		"--socket", socket,
+		"click", "ui", "24", "8",
+		"--wait-for", `\^\[\[<0;25;9M\^\[\[<0;25;9m`,
+		"--format", "json",
+	)
+	if err != nil {
+		t.Fatalf("click failed: %v (%s)", err, stderr)
+	}
+	var clickRes tmux.CaptureResult
+	if err := json.Unmarshal([]byte(clickOut), &clickRes); err != nil {
+		t.Fatalf("unmarshal click CaptureResult failed: %v", err)
+	}
+	if !strings.Contains(clickRes.Text, "^[[<0;25;9M^[[<0;25;9m") {
+		t.Fatalf("expected click output to contain ^[[<0;25;9M^[[<0;25;9m, got:\n%s", clickRes.Text)
+	}
+
+	// 3. Drag from (10, 5) to (30, 5)
+	dragOut, stderr, err := executeCLI(
+		"--socket", socket,
+		"click", "ui", "10", "5",
+		"--drag-to", "30,5",
+		"--wait-for", `\^\[\[<32;31;6M\^\[\[<0;31;6m`,
+	)
+	if err != nil {
+		t.Fatalf("drag failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(dragOut, "^[[<32;31;6M^[[<0;31;6m") {
+		t.Fatalf("expected drag output to contain ^[[<32;31;6M^[[<0;31;6m, got:\n%s", dragOut)
+	}
+
+	// 4. Scroll down 2 lines at (15, 10)
+	scrollOut, stderr, err := executeCLI(
+		"--socket", socket,
+		"scroll", "ui", "15", "10", "down",
+		"--lines", "2",
+		"--wait-for", `\^\[\[<65;16;11M\^\[\[<65;16;11M`,
+	)
+	if err != nil {
+		t.Fatalf("scroll failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(scrollOut, "^[[<65;16;11M^[[<65;16;11M") {
+		t.Fatalf("expected scroll output to contain ^[[<65;16;11M^[[<65;16;11M, got:\n%s", scrollOut)
+	}
+}
+
 func TestCLIMCPStdio(t *testing.T) {
 	cmd := newRootCmd()
 	input := strings.Join([]string{
@@ -251,4 +348,110 @@ func TestEndToEndAgentWorkflowWithScreenshotAndRuler(t *testing.T) {
 		t.Fatalf("expected 0 remaining sessions on socket %s, got: %s", socket, lsOut)
 	}
 	_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+}
+
+func TestCLIFlightRecorderStartExecSendAndDifferentialFrames(t *testing.T) {
+	requireUnixSocketForCLI(t)
+	socket := fmt.Sprintf("taimux-rec-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	recBaseDir := t.TempDir()
+	if _, stderr, err := executeCLI(
+		"--socket", socket,
+		"start", "rec-dev",
+		"--cols", "100", "--rows", "30",
+		"--record", "--record-dir", recBaseDir,
+		"--", "/bin/sh",
+	); err != nil {
+		t.Fatalf("start --record failed: %v (%s)", err, stderr)
+	}
+
+	// Run a multi-step command via send that updates the screen twice separated by 250ms
+	if _, stderr, err := executeCLI(
+		"--socket", socket,
+		"send", "rec-dev",
+		"printf 'STEP_A\\n'; sleep 0.25; printf 'STEP_B\\n'",
+		"--enter",
+		"--wait-for", "^STEP_B",
+	); err != nil {
+		t.Fatalf("send failed: %v (%s)", err, stderr)
+	}
+
+	// Run an exec command
+	if _, stderr, err := executeCLI("--socket", socket, "exec", "rec-dev", "echo EXEC_RECORDED"); err != nil {
+		t.Fatalf("exec failed: %v (%s)", err, stderr)
+	}
+
+	recSessionDir := filepath.Join(recBaseDir, "rec-dev")
+	rec, err := recorder.OpenSession(recSessionDir)
+	if err != nil {
+		t.Fatalf("OpenSession failed: %v", err)
+	}
+	events, err := rec.ReadEvents()
+	if err != nil {
+		t.Fatalf("ReadEvents failed: %v", err)
+	}
+	if len(events) < 3 {
+		t.Fatalf("expected at least 3 recorded events (start, send/frame, exec), got %d: %+v", len(events), events)
+	}
+
+	var hasStart, hasSend, hasExec bool
+	var prevElapsed int64
+	for i, ev := range events {
+		if i > 0 && ev.ElapsedMs < prevElapsed {
+			t.Fatalf("non-monotonic elapsed_ms at index %d: %d < %d", i, ev.ElapsedMs, prevElapsed)
+		}
+		prevElapsed = ev.ElapsedMs
+		switch ev.Type {
+		case "start":
+			hasStart = true
+		case "send":
+			hasSend = true
+		case "exec":
+			hasExec = true
+		}
+	}
+	if !hasStart || !hasSend || !hasExec {
+		t.Fatalf("missing expected event types (start=%v, send=%v, exec=%v): %+v", hasStart, hasSend, hasExec, events)
+	}
+
+	// Verify `taimux log <name> --format json`
+	logJSON, stderr, err := executeCLI("--socket", socket, "log", "rec-dev", "--format", "json")
+	if err != nil {
+		t.Fatalf("log --format json failed: %v (%s)", err, stderr)
+	}
+	var loggedEvents []recorder.Event
+	if err := json.Unmarshal([]byte(logJSON), &loggedEvents); err != nil {
+		t.Fatalf("unmarshal log json failed: %v (raw=%s)", err, logJSON)
+	}
+	if len(loggedEvents) < 3 || loggedEvents[0].FramePath == "" {
+		t.Fatalf("unexpected loggedEvents: %+v", loggedEvents)
+	}
+
+	// Verify `taimux replay <name> --html <path>` works even after session is killed
+	if _, stderr, err := executeCLI("--socket", socket, "kill", "rec-dev"); err != nil {
+		t.Fatalf("kill rec-dev failed: %v (%s)", err, stderr)
+	}
+	htmlOut := filepath.Join(t.TempDir(), "rec-dev-replay.html")
+	replayOut, stderr, err := executeCLI(
+		"--socket", socket,
+		"replay", "rec-dev",
+		"--record-dir", recBaseDir,
+		"--html", htmlOut,
+	)
+	if err != nil {
+		t.Fatalf("replay --html failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(replayOut, htmlOut) {
+		t.Fatalf("expected replay output to mention %s, got: %s", htmlOut, replayOut)
+	}
+	htmlContent, err := os.ReadFile(htmlOut)
+	if err != nil {
+		t.Fatalf("failed to read generated HTML replay: %v", err)
+	}
+	if !strings.Contains(string(htmlContent), "EXEC_RECORDED") || !strings.Contains(string(htmlContent), "data:image/png;base64,") {
+		t.Fatalf("expected HTML replay to contain recorded command summary and base64 PNG frames")
+	}
 }

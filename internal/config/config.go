@@ -14,6 +14,7 @@ type Config struct {
 	Viewport   ViewportConfig   `yaml:"viewport"`
 	Sandbox    SandboxConfig    `yaml:"sandbox"`
 	Screenshot ScreenshotConfig `yaml:"screenshot"`
+	Recording  RecordingConfig  `yaml:"recording"`
 }
 
 // TmuxConfig configures the isolated tmux server and binary path.
@@ -48,19 +49,29 @@ type ScreenshotConfig struct {
 	OutputDir  string  `yaml:"output_dir"`
 }
 
+// RecordingConfig configures the opt-in session flight recorder.
+type RecordingConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	OutputDir  string `yaml:"output_dir"`
+	IntervalMs int    `yaml:"interval_ms"`
+}
+
 // Overrides holds optional CLI flag overrides applied on top of YAML configs.
 type Overrides struct {
-	TmuxBinary     *string
-	TmuxSocket     *string
-	Cols           *int
-	Rows           *int
-	SandboxEnabled *bool
-	SandboxDriver  *string
-	AllowNetwork   *bool
-	Font           *string
-	ShowCursor     *bool
-	Ruler          *bool
-	OutputDir      *string
+	TmuxBinary       *string
+	TmuxSocket       *string
+	Cols             *int
+	Rows             *int
+	SandboxEnabled   *bool
+	SandboxDriver    *string
+	AllowNetwork     *bool
+	Font             *string
+	ShowCursor       *bool
+	Ruler            *bool
+	OutputDir        *string
+	RecordingEnabled *bool
+	RecordingDir     *string
+	RecordingIntMs   *int
 }
 
 // Default returns a Config populated with built-in defaults.
@@ -88,6 +99,11 @@ func Default() Config {
 			Ruler:      false,
 			Theme:      "dracula",
 			OutputDir:  "/tmp/taimux-shots",
+		},
+		Recording: RecordingConfig{
+			Enabled:    false,
+			OutputDir:  ".taimux/recordings",
+			IntervalMs: 100,
 		},
 	}
 }
@@ -159,6 +175,15 @@ func (c *Config) ApplyOverrides(o Overrides) {
 	}
 	if o.OutputDir != nil {
 		c.Screenshot.OutputDir = *o.OutputDir
+	}
+	if o.RecordingEnabled != nil {
+		c.Recording.Enabled = *o.RecordingEnabled
+	}
+	if o.RecordingDir != nil {
+		c.Recording.OutputDir = *o.RecordingDir
+	}
+	if o.RecordingIntMs != nil {
+		c.Recording.IntervalMs = *o.RecordingIntMs
 	}
 }
 

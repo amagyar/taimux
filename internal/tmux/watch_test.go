@@ -50,30 +50,30 @@ func TestConfigureWatchModeAndEmergencyKillBinding(t *testing.T) {
 		t.Fatalf("ConfigureWatchMode failed: %v", err)
 	}
 
-	// Verify status HUD is enabled and contains TAIMUX WATCH and EMERGENCY KILL
+	// Verify status HUD is enabled and uses client_readonly conditional for TAIMUX WATCH vs TAIMUX INTERACTIVE
 	statusLeft, stderr, err := client.run(ctx, false, "show-options", "-t", "watched", "-v", "status-left")
 	if err != nil {
 		t.Fatalf("show-options status-left failed: %v (%s)", err, stderr)
 	}
-	if !strings.Contains(statusLeft, "TAIMUX WATCH") {
-		t.Errorf("expected status-left to contain TAIMUX WATCH, got %q", statusLeft)
+	if !strings.Contains(statusLeft, "client_readonly") || !strings.Contains(statusLeft, "TAIMUX WATCH") || !strings.Contains(statusLeft, "TAIMUX INTERACTIVE") {
+		t.Errorf("expected status-left to contain client_readonly, TAIMUX WATCH, and TAIMUX INTERACTIVE, got %q", statusLeft)
 	}
 
 	statusRight, stderr, err := client.run(ctx, false, "show-options", "-t", "watched", "-v", "status-right")
 	if err != nil {
 		t.Fatalf("show-options status-right failed: %v (%s)", err, stderr)
 	}
-	if !strings.Contains(statusRight, "EMERGENCY KILL") {
-		t.Errorf("expected status-right to contain EMERGENCY KILL, got %q", statusRight)
+	if !strings.Contains(statusRight, "client_readonly") || !strings.Contains(statusRight, "EMERGENCY KILL") {
+		t.Errorf("expected status-right to contain client_readonly and EMERGENCY KILL, got %q", statusRight)
 	}
 
-	// Verify C-k binding in root keytable
+	// Verify C-k binding in root keytable uses detach-client -E (permitted in read-only mode)
 	bindings, stderr, err := client.run(ctx, false, "list-keys", "-T", "root")
 	if err != nil {
 		t.Fatalf("list-keys failed: %v (%s)", err, stderr)
 	}
-	if !strings.Contains(bindings, "C-k") || !strings.Contains(bindings, "kill-session") {
-		t.Fatalf("expected root keytable to bind C-k to kill-session, got:\n%s", bindings)
+	if !strings.Contains(bindings, "C-k") || !strings.Contains(bindings, "detach-client -E") || !strings.Contains(bindings, "kill-session") {
+		t.Fatalf("expected root keytable to bind C-k to detach-client -E ... kill-session, got:\n%s", bindings)
 	}
 
 	// Verify CleanupWatchMode unbinds C-k and turns status HUD off
@@ -88,7 +88,7 @@ func TestConfigureWatchModeAndEmergencyKillBinding(t *testing.T) {
 		t.Errorf("expected status=off after CleanupWatchMode, got %q", strings.TrimSpace(statusState))
 	}
 	bindingsAfter, _, _ := client.run(ctx, false, "list-keys", "-T", "root")
-	if strings.Contains(bindingsAfter, "kill-session -t =watched") {
+	if strings.Contains(bindingsAfter, "kill-session") {
 		t.Errorf("expected C-k kill-session binding to be removed after CleanupWatchMode, got:\n%s", bindingsAfter)
 	}
 }

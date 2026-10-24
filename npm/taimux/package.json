@@ -1,0 +1,21 @@
+{
+  "name": "taimux",
+  "version": "0.1.0",
+  "description": "Agent-ergonomic terminal multiplexer CLI and MCP server powered by tmux",
+  "license": "MIT",
+  "bin": {
+    "taimux": "bin/taimux.js"
+  },
+  "files": [
+    "bin/taimux.js"
+  ],
+  "optionalDependencies": {
+    "@taimux/cli-darwin-arm64": "0.1.0",
+    "@taimux/cli-darwin-x64": "0.1.0",
+    "@taimux/cli-linux-x64": "0.1.0",
+    "@taimux/cli-linux-arm64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

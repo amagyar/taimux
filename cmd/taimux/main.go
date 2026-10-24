@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -15,9 +16,11 @@ import (
 
 	"github.com/adev/taimux/internal/config"
 	"github.com/adev/taimux/internal/mcp"
+	"github.com/adev/taimux/internal/recorder"
 	"github.com/adev/taimux/internal/render"
 	"github.com/adev/taimux/internal/sandbox"
 	"github.com/adev/taimux/internal/tmux"
+	"github.com/adev/taimux/internal/version"
 )
 
 // ExitCodeError carries a non-zero exit status from `taimux exec`.
@@ -41,9 +44,11 @@ func newRootCmd() *cobra.Command {
 		Use:           "taimux",
 		Short:         "Agent-ergonomic terminal multiplexer powered by tmux",
 		Long:          "taimux wraps an isolated tmux server with synchronous execution, TUI settle detection, fast native PNG screenshots, watch mode, and sandboxing.",
+		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	cmd.SetVersionTemplate(version.String() + "\n")
 
 	cmd.PersistentFlags().StringVar(&opts.socket, "socket", "", "Isolated tmux socket name (default \"taimux\")")
 	cmd.PersistentFlags().StringVar(&opts.tmuxBin, "tmux-bin", "", "Path to tmux binary (default resolved from $PATH)")
@@ -56,8 +61,14 @@ func newRootCmd() *cobra.Command {
 		newDoctorCmd(&opts),
 		newExecCmd(&opts),
 		newSendCmd(&opts),
+		newClickCmd(&opts),
+		newScrollCmd(&opts),
 		newCaptureCmd(&opts),
+		newLogCmd(&opts),
+		newReplayCmd(&opts),
+		newVersionCmd(),
 		newMCPCmd(&opts),
+		newRecordDaemonCmd(&opts),
 	)
 
 	return cmd
@@ -88,6 +99,8 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 		workDir       string
 		sandboxEnable bool
 		sandboxDriver string
+		recordEnable  bool
+		recordDir     string
 		format        string
 	)
 
@@ -109,6 +122,12 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			if cmd.Flags().Changed("sandbox-driver") {
 				overrides.SandboxDriver = &sandboxDriver
+			}
+			if cmd.Flags().Changed("record") {
+				overrides.RecordingEnabled = &recordEnable
+			}
+			if cmd.Flags().Changed("record-dir") {
+				overrides.RecordingDir = &recordDir
 			}
 
 			cfg, wd, err := loadConfig(rootOpts, overrides)
@@ -144,6 +163,35 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			if cfg.Recording.Enabled {
+				recDir := recorder.ResolveSessionDir(cfg.Recording.OutputDir, workDir, info.Name)
+				rec, err := recorder.InitSession(recDir, info.Name, info.Cols, info.Rows)
+				if err != nil {
+					return err
+				}
+				_ = client.SetSessionOption(cmd.Context(), info.Name, "@taimux_record_dir", recDir)
+				snap, _ := client.Capture(cmd.Context(), tmux.CaptureOptions{
+					Session:     info.Name,
+					IncludeANSI: true,
+				})
+				_, _ = rec.RecordSnapshot(
+					"start",
+					fmt.Sprintf("start %s (%dx%d)", info.Name, info.Cols, info.Rows),
+					nil,
+					0,
+					snap,
+					cfg.Screenshot,
+				)
+				_ = recorder.SpawnBackgroundSampler(
+					cfg.Tmux.Socket,
+					cfg.Tmux.Binary,
+					info.Name,
+					recDir,
+					cfg.Recording.IntervalMs,
+					cfg.Screenshot,
+				)
+			}
+
 			if strings.EqualFold(format, "json") {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
@@ -160,6 +208,8 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVarP(&workDir, "workdir", "C", "", "Working directory for the session")
 	cmd.Flags().BoolVar(&sandboxEnable, "sandbox", false, "Enable process sandboxing for the session")
 	cmd.Flags().StringVar(&sandboxDriver, "sandbox-driver", "", "Sandbox driver (auto, seatbelt, bwrap, docker, custom, none)")
+	cmd.Flags().BoolVar(&recordEnable, "record", false, "Enable opt-in flight recording (events.jsonl + differential PNG frames)")
+	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -295,7 +345,7 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 			session := args[0]
 			command := args[1]
 
-			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
+			cfg, wd, err := loadConfig(rootOpts, config.Overrides{})
 			if err != nil {
 				return err
 			}
@@ -304,12 +354,16 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			start := time.Now()
 			res, execErr := client.Exec(cmd.Context(), tmux.ExecOptions{
 				Session:       session,
 				Command:       command,
 				Timeout:       timeout,
 				KillOnTimeout: killOnTimeout,
 			})
+			if res != nil {
+				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "exec", command, &res.ExitCode, time.Since(start).Milliseconds(), nil)
+			}
 
 			if strings.EqualFold(format, "json") && res != nil {
 				enc := json.NewEncoder(cmd.OutOrStdout())
@@ -360,7 +414,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 			if cmd.Flags().Changed("ruler") {
 				overrides.Ruler = &ruler
 			}
-			cfg, _, err := loadConfig(rootOpts, overrides)
+			cfg, wd, err := loadConfig(rootOpts, overrides)
 			if err != nil {
 				return err
 			}
@@ -369,6 +423,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			start := time.Now()
 			res, sendErr := client.Send(cmd.Context(), tmux.SendOptions{
 				Session: session,
 				Keys:    keys,
@@ -377,6 +432,9 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				WaitFor: waitFor,
 				Timeout: timeout,
 			})
+			if res != nil {
+				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "send", strings.Join(keys, " "), nil, time.Since(start).Milliseconds(), res)
+			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && sendErr == nil {
 					sendErr = err
@@ -390,6 +448,187 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&enter, "enter", false, "Append Enter keystroke after sending keys")
+	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
+	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
+	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
+}
+
+func newClickCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		button     string
+		double     bool
+		dragTo     string
+		settle     time.Duration
+		waitFor    string
+		timeout    time.Duration
+		screenshot string
+		ruler      bool
+		format     string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "click <name> <col> <row>",
+		Short: "Click, double-click, or drag at 0-based (col, row) ruler coordinates using SGR 1006 mouse events",
+		Args:  cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			session := args[0]
+			col, err := strconv.Atoi(args[1])
+			if err != nil {
+				return fmt.Errorf("invalid column coordinate %q: %w", args[1], err)
+			}
+			row, err := strconv.Atoi(args[2])
+			if err != nil {
+				return fmt.Errorf("invalid row coordinate %q: %w", args[2], err)
+			}
+			if double && dragTo != "" {
+				return fmt.Errorf("--double and --drag-to cannot be used together")
+			}
+
+			action := tmux.MouseActionClick
+			var toCol, toRow int
+			if double {
+				action = tmux.MouseActionDoubleClick
+			} else if dragTo != "" {
+				parts := strings.Split(dragTo, ",")
+				if len(parts) != 2 {
+					return fmt.Errorf("invalid --drag-to coordinate %q (expected <col>,<row>)", dragTo)
+				}
+				toCol, err = strconv.Atoi(strings.TrimSpace(parts[0]))
+				if err != nil {
+					return fmt.Errorf("invalid --drag-to column %q: %w", parts[0], err)
+				}
+				toRow, err = strconv.Atoi(strings.TrimSpace(parts[1]))
+				if err != nil {
+					return fmt.Errorf("invalid --drag-to row %q: %w", parts[1], err)
+				}
+				action = tmux.MouseActionDrag
+			}
+
+			var overrides config.Overrides
+			if cmd.Flags().Changed("ruler") {
+				overrides.Ruler = &ruler
+			}
+			cfg, wd, err := loadConfig(rootOpts, overrides)
+			if err != nil {
+				return err
+			}
+			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
+			if err != nil {
+				return err
+			}
+
+			start := time.Now()
+			res, mouseErr := client.Mouse(cmd.Context(), tmux.MouseOptions{
+				Session: session,
+				Action:  action,
+				Button:  tmux.MouseButton(button),
+				Col:     col,
+				Row:     row,
+				ToCol:   toCol,
+				ToRow:   toRow,
+				Settle:  settle,
+				WaitFor: waitFor,
+				Timeout: timeout,
+			})
+			if res != nil {
+				maybeRecordAction(cmd.Context(), client, cfg, wd, session, string(action), fmt.Sprintf("%s (%d,%d)", action, col, row), nil, time.Since(start).Milliseconds(), res)
+			}
+			if res != nil && screenshot != "" {
+				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && mouseErr == nil {
+					mouseErr = err
+				}
+			}
+			if err := outputCaptureResult(cmd, res, format); err != nil && mouseErr == nil {
+				mouseErr = err
+			}
+			return mouseErr
+		},
+	}
+
+	cmd.Flags().StringVar(&button, "button", "left", "Mouse button to press (left, middle, right)")
+	cmd.Flags().BoolVar(&double, "double", false, "Perform a double-click at (col, row)")
+	cmd.Flags().StringVar(&dragTo, "drag-to", "", "Drag to destination coordinates formatted as <col>,<row>")
+	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
+	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
+	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
+}
+
+func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		lines      int
+		settle     time.Duration
+		waitFor    string
+		timeout    time.Duration
+		screenshot string
+		ruler      bool
+		format     string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "scroll <name> <col> <row> <up|down>",
+		Short: "Scroll the mouse wheel up or down at 0-based (col, row) ruler coordinates",
+		Args:  cobra.ExactArgs(4),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			session := args[0]
+			col, err := strconv.Atoi(args[1])
+			if err != nil {
+				return fmt.Errorf("invalid column coordinate %q: %w", args[1], err)
+			}
+			row, err := strconv.Atoi(args[2])
+			if err != nil {
+				return fmt.Errorf("invalid row coordinate %q: %w", args[2], err)
+			}
+			dir := tmux.ScrollDirection(strings.ToLower(strings.TrimSpace(args[3])))
+
+			var overrides config.Overrides
+			if cmd.Flags().Changed("ruler") {
+				overrides.Ruler = &ruler
+			}
+			cfg, wd, err := loadConfig(rootOpts, overrides)
+			if err != nil {
+				return err
+			}
+			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
+			if err != nil {
+				return err
+			}
+
+			start := time.Now()
+			res, scrollErr := client.Mouse(cmd.Context(), tmux.MouseOptions{
+				Session:         session,
+				Action:          tmux.MouseActionScroll,
+				Col:             col,
+				Row:             row,
+				ScrollDirection: dir,
+				ScrollLines:     lines,
+				Settle:          settle,
+				WaitFor:         waitFor,
+				Timeout:         timeout,
+			})
+			if res != nil {
+				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "scroll", fmt.Sprintf("scroll %s (%d,%d) x%d", dir, col, row, lines), nil, time.Since(start).Milliseconds(), res)
+			}
+			if res != nil && screenshot != "" {
+				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && scrollErr == nil {
+					scrollErr = err
+				}
+			}
+			if err := outputCaptureResult(cmd, res, format); err != nil && scrollErr == nil {
+				scrollErr = err
+			}
+			return scrollErr
+		},
+	}
+
+	cmd.Flags().IntVar(&lines, "lines", 3, "Number of scroll wheel ticks to send")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
@@ -420,7 +659,7 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 			if cmd.Flags().Changed("ruler") {
 				overrides.Ruler = &ruler
 			}
-			cfg, _, err := loadConfig(rootOpts, overrides)
+			cfg, wd, err := loadConfig(rootOpts, overrides)
 			if err != nil {
 				return err
 			}
@@ -429,6 +668,7 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			start := time.Now()
 			res, capErr := client.Capture(cmd.Context(), tmux.CaptureOptions{
 				Session:     session,
 				IncludeANSI: screenshot != "",
@@ -436,6 +676,9 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				WaitFor:     waitFor,
 				Timeout:     timeout,
 			})
+			if res != nil {
+				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "capture", "capture "+session, nil, time.Since(start).Milliseconds(), res)
+			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && capErr == nil {
 					capErr = err
@@ -572,6 +815,215 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			_, _ = fmt.Fprintf(out, "local nerd fonts:  %d discovered\n", len(report.DiscoveredFonts))
 			_, _ = fmt.Fprintf(out, "embedded fallback: enabled (procedural primitives + embedded symbol fallback)\n")
 			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
+}
+
+func maybeRecordAction(
+	ctx context.Context,
+	client *tmux.Client,
+	cfg config.Config,
+	workDir string,
+	session string,
+	eventType string,
+	summary string,
+	exitCode *int,
+	durationMs int64,
+	snap *tmux.CaptureResult,
+) {
+	recDir := client.GetSessionOption(ctx, session, "@taimux_record_dir")
+	if recDir == "" {
+		recDir = recorder.ResolveSessionDir(cfg.Recording.OutputDir, workDir, session)
+	}
+	rec, err := recorder.OpenSession(recDir)
+	if err != nil {
+		return
+	}
+	if snap == nil || snap.ANSI == "" {
+		captured, err := client.Capture(ctx, tmux.CaptureOptions{
+			Session:     session,
+			IncludeANSI: true,
+		})
+		if err == nil {
+			snap = captured
+		}
+	}
+	_, _ = rec.RecordSnapshot(eventType, summary, exitCode, durationMs, snap, cfg.Screenshot)
+}
+
+func newRecordDaemonCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		session    string
+		recDir     string
+		intervalMs int
+	)
+
+	cmd := &cobra.Command{
+		Use:    "__record-daemon",
+		Short:  "Internal differential screen sampler for active recorded sessions",
+		Hidden: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
+			if err != nil {
+				return err
+			}
+			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
+			if err != nil {
+				return err
+			}
+			rec, err := recorder.OpenSession(recDir)
+			if err != nil {
+				return err
+			}
+			return recorder.RunSampler(cmd.Context(), recorder.SamplerOptions{
+				Client:     client,
+				Recorder:   rec,
+				Session:    session,
+				Interval:   time.Duration(intervalMs) * time.Millisecond,
+				Screenshot: cfg.Screenshot,
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&session, "session", "", "Session name")
+	cmd.Flags().StringVar(&recDir, "dir", "", "Recording session directory")
+	cmd.Flags().IntVar(&intervalMs, "interval-ms", 100, "Sampling interval in milliseconds")
+	return cmd
+}
+
+func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, recordDirFlag string, session string) (*recorder.Recorder, error) {
+	var overrides config.Overrides
+	if recordDirFlag != "" {
+		overrides.RecordingDir = &recordDirFlag
+	}
+	cfg, wd, err := loadConfig(rootOpts, overrides)
+	if err != nil {
+		return nil, err
+	}
+
+	var recDir string
+	if recordDirFlag == "" {
+		if client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket); err == nil {
+			recDir = client.GetSessionOption(ctx, session, "@taimux_record_dir")
+		}
+	}
+	if recDir == "" {
+		recDir = recorder.ResolveSessionDir(cfg.Recording.OutputDir, wd, session)
+	}
+	rec, err := recorder.OpenSession(recDir)
+	if err != nil {
+		return nil, fmt.Errorf("no recording found for session %q at %s: %w", session, recDir, err)
+	}
+	return rec, nil
+}
+
+func newLogCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		recordDir string
+		format    string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "log <name>",
+		Short: "Inspect the chronological flight recorder timeline of a session",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			session := args[0]
+			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, session)
+			if err != nil {
+				return err
+			}
+			events, err := rec.ReadEvents()
+			if err != nil {
+				return err
+			}
+
+			if strings.EqualFold(format, "json") {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
+				enc.SetIndent("", "  ")
+				return enc.Encode(events)
+			}
+
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(tw, "SEQ\tELAPSED\tTYPE\tEXIT\tSUMMARY\tFRAME")
+			for _, ev := range events {
+				exitStr := "-"
+				if ev.ExitCode != nil {
+					exitStr = strconv.Itoa(*ev.ExitCode)
+				}
+				_, _ = fmt.Fprintf(tw, "%d\t+%dms\t%s\t%s\t%s\t%s\n",
+					ev.Seq, ev.ElapsedMs, ev.Type, exitStr, ev.Summary, ev.Frame)
+			}
+			return tw.Flush()
+		},
+	}
+
+	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
+}
+
+func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		htmlPath  string
+		recordDir string
+		format    string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "replay <name>",
+		Short: "Export a self-contained, time-accurate HTML flight player for a recorded session",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			session := args[0]
+			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, session)
+			if err != nil {
+				return err
+			}
+			outFile, err := recorder.GenerateHTMLReplay(rec, htmlPath)
+			if err != nil {
+				return err
+			}
+
+			if strings.EqualFold(format, "json") {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(map[string]any{
+					"session":   session,
+					"html_path": outFile,
+				})
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Generated HTML flight replay: %s\n", outFile)
+			return err
+		},
+	}
+
+	cmd.Flags().StringVar(&htmlPath, "html", "", "Output file path for the standalone HTML replay player")
+	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
+}
+
+func newVersionCmd() *cobra.Command {
+	var format string
+
+	cmd := &cobra.Command{
+		Use:   "version",
+		Short: "Print taimux version, commit, build date, and runtime platform metadata",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			info := version.Info()
+			if strings.EqualFold(format, "json") {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(info)
+			}
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), version.String())
+			return err
 		},
 	}
 

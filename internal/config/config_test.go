@@ -23,6 +23,9 @@ func TestDefaultConfig(t *testing.T) {
 	if !cfg.Screenshot.ShowCursor || cfg.Screenshot.Ruler {
 		t.Fatalf("unexpected default screenshot: %+v", cfg.Screenshot)
 	}
+	if cfg.Recording.Enabled || cfg.Recording.OutputDir != ".taimux/recordings" || cfg.Recording.IntervalMs != 100 {
+		t.Fatalf("unexpected default recording config: %+v", cfg.Recording)
+	}
 }
 
 func TestHierarchicalConfigMergeAndOverrides(t *testing.T) {
@@ -66,6 +69,9 @@ sandbox:
     - "/var/tmp"
 screenshot:
   font: "FiraCode Nerd Font Mono"
+recording:
+  enabled: true
+  interval_ms: 150
 `
 	if err := os.WriteFile(filepath.Join(projRoot, ".taimux.yaml"), []byte(projectYAML), 0o644); err != nil {
 		t.Fatal(err)
@@ -106,13 +112,18 @@ screenshot:
 	if cfg.Screenshot.Font != "FiraCode Nerd Font Mono" {
 		t.Errorf("unexpected screenshot font: %s", cfg.Screenshot.Font)
 	}
+	if !cfg.Recording.Enabled || cfg.Recording.IntervalMs != 150 || cfg.Recording.OutputDir != ".taimux/recordings" {
+		t.Errorf("unexpected merged recording config: %+v", cfg.Recording)
+	}
 
 	// 3. Apply CLI flag overrides
 	overrideCols := 160
 	overrideRuler := false
+	overrideRecDir := "/tmp/custom-rec"
 	cfgWithOverrides, err := Load(subDir, &Overrides{
-		Cols:  &overrideCols,
-		Ruler: &overrideRuler,
+		Cols:         &overrideCols,
+		Ruler:        &overrideRuler,
+		RecordingDir: &overrideRecDir,
 	})
 	if err != nil {
 		t.Fatalf("Load with overrides failed: %v", err)
@@ -122,5 +133,8 @@ screenshot:
 	}
 	if cfgWithOverrides.Screenshot.Ruler {
 		t.Errorf("expected CLI override ruler=false, got true")
+	}
+	if cfgWithOverrides.Recording.OutputDir != "/tmp/custom-rec" {
+		t.Errorf("expected CLI override recording.output_dir=/tmp/custom-rec, got %s", cfgWithOverrides.Recording.OutputDir)
 	}
 }

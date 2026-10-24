@@ -38,8 +38,9 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 	}
 	target := "=" + name
 
-	hudLeft := "#[bg=colour196,fg=colour255,bold] TAIMUX WATCH #[default] #[fg=colour51]#{session_name}#[default] "
-	hudRight := " #[fg=colour226][q / C-b d] Detach#[default] | #[fg=colour196,bold][C-k] EMERGENCY KILL "
+	hudLeft := "#{?client_readonly,#[bg=colour196]#[fg=colour255]#[bold] TAIMUX WATCH #[default] #[fg=colour51]#{session_name}#[default] ,#[bg=colour28]#[fg=colour255]#[bold] TAIMUX INTERACTIVE #[default] #[fg=colour51]#{session_name}#[default] }"
+	hudRight := "#{?client_readonly, #[fg=colour226][C-b d] Detach#[default] | #[fg=colour196]#[bold][C-k] EMERGENCY KILL , #[fg=colour226][C-b d] Detach#[default] }"
+	killCmd := fmt.Sprintf("'%s' -L '%s' kill-session -t '%s'", c.Binary, c.Socket, target)
 
 	cmds := [][]string{
 		{"set-option", "-t", name, "status", "on"},
@@ -48,8 +49,9 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 		{"set-option", "-t", name, "status-right-length", "80"},
 		{"set-option", "-t", name, "status-left", hudLeft},
 		{"set-option", "-t", name, "status-right", hudRight},
-		// Emergency kill switch: kills the target session when Ctrl+K is pressed in the root keytable.
-		{"bind-key", "-T", "root", "C-k", "kill-session", "-t", target},
+		// In tmux read-only mode (-r), only `detach-client` and `switch-client` bindings are permitted.
+		// Using `detach-client -E` allows a read-only watch client to immediately detach and kill the session.
+		{"bind-key", "-T", "root", "C-k", "detach-client", "-E", killCmd},
 	}
 
 	for _, args := range cmds {

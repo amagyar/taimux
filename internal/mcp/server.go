@@ -15,6 +15,7 @@ import (
 	"github.com/adev/taimux/internal/render"
 	"github.com/adev/taimux/internal/sandbox"
 	"github.com/adev/taimux/internal/tmux"
+	"github.com/adev/taimux/internal/version"
 )
 
 // Server implements a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
@@ -123,7 +124,7 @@ func (s *Server) HandleRequest(ctx context.Context, req Request) Response {
 				},
 				"serverInfo": map[string]any{
 					"name":    "taimux",
-					"version": "0.1.0",
+					"version": version.Version,
 				},
 			},
 		}
@@ -295,6 +296,49 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, err != nil)
 
+	case "taimux_mouse":
+		var args struct {
+			Name            string `json:"name"`
+			Action          string `json:"action"`
+			Button          string `json:"button"`
+			Col             int    `json:"col"`
+			Row             int    `json:"row"`
+			ToCol           int    `json:"to_col"`
+			ToRow           int    `json:"to_row"`
+			ScrollDirection string `json:"scroll_direction"`
+			ScrollLines     int    `json:"scroll_lines"`
+			SettleMs        int    `json:"settle_ms"`
+			WaitFor         string `json:"wait_for"`
+			TimeoutMs       int    `json:"timeout_ms"`
+			Screenshot      bool   `json:"screenshot"`
+			Ruler           bool   `json:"ruler"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorToolResult(err)
+		}
+		timeout := 10 * time.Second
+		if args.TimeoutMs > 0 {
+			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
+		}
+		res, err := s.Client.Mouse(ctx, tmux.MouseOptions{
+			Session:         args.Name,
+			Action:          tmux.MouseAction(args.Action),
+			Button:          tmux.MouseButton(args.Button),
+			Col:             args.Col,
+			Row:             args.Row,
+			ToCol:           args.ToCol,
+			ToRow:           args.ToRow,
+			ScrollDirection: tmux.ScrollDirection(args.ScrollDirection),
+			ScrollLines:     args.ScrollLines,
+			Settle:          time.Duration(args.SettleMs) * time.Millisecond,
+			WaitFor:         args.WaitFor,
+			Timeout:         timeout,
+		})
+		if err != nil && res == nil {
+			return errorToolResult(err)
+		}
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, err != nil)
+
 	case "taimux_capture":
 		var args struct {
 			Name       string `json:"name"`
@@ -328,8 +372,17 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	}
 }
 
+func marshalJSONNoHTML(v any) []byte {
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+	return []byte(strings.TrimRight(buf.String(), "\n"))
+}
+
 func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreenshot bool, ruler bool, isErr bool) CallToolResult {
-	data, _ := json.MarshalIndent(res, "", "  ")
+	data := marshalJSONNoHTML(res)
 	blocks := []ContentBlock{
 		{
 			Type: "text",
@@ -374,7 +427,7 @@ func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreensh
 }
 
 func jsonTextToolResult(v any, isErr bool) CallToolResult {
-	data, _ := json.MarshalIndent(v, "", "  ")
+	data := marshalJSONNoHTML(v)
 	return CallToolResult{
 		Content: []ContentBlock{
 			{
@@ -465,6 +518,30 @@ func ToolDefinitions() []ToolDefinition {
 					"ruler":      map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
 				},
 				"required": []string{"name", "keys"},
+			},
+		},
+		{
+			Name:        "taimux_mouse",
+			Description: "Perform an SGR 1006 coordinate-based mouse action (click, double_click, drag, or scroll) at 0-based (col, row) ruler coordinates and wait for screen settle or regex match.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":             map[string]any{"type": "string", "description": "Target session name"},
+					"action":           map[string]any{"type": "string", "enum": []string{"click", "double_click", "drag", "scroll"}, "description": "Mouse action (default click)"},
+					"button":           map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}, "description": "Mouse button (default left)"},
+					"col":              map[string]any{"type": "integer", "description": "0-based column coordinate from --ruler"},
+					"row":              map[string]any{"type": "integer", "description": "0-based row coordinate from --ruler"},
+					"to_col":           map[string]any{"type": "integer", "description": "Destination 0-based column coordinate when action is drag"},
+					"to_row":           map[string]any{"type": "integer", "description": "Destination 0-based row coordinate when action is drag"},
+					"scroll_direction": map[string]any{"type": "string", "enum": []string{"up", "down"}, "description": "Scroll wheel direction when action is scroll"},
+					"scroll_lines":     map[string]any{"type": "integer", "description": "Number of scroll wheel ticks when action is scroll (default 3)"},
+					"settle_ms":        map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms"},
+					"wait_for":         map[string]any{"type": "string", "description": "Regex pattern to wait for"},
+					"timeout_ms":       map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
+					"screenshot":       map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
+					"ruler":            map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+				},
+				"required": []string{"name", "col", "row"},
 			},
 		},
 		{
