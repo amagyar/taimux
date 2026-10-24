@@ -45,12 +45,12 @@ The system must serve two audiences simultaneously:
 - **Decision**: Resolve each cell's rune in 4 stages:
   1. **Procedural Primitives**: Draw Box Drawing (`U+2500`–`U+257F`), Block Elements (`U+2580`–`U+259F`), Braille (`U+2800`–`U+28FF`), and Powerline arrows (`U+E0B0`–`U+E0B3`) mathematically to exact cell pixel bounds.
   2. **Local Nerd Font / Terminal Font Discovery**: Check `.taimux.yaml` font override, then scan standard OS font directories (`~/Library/Fonts`, `/Library/Fonts`, `~/.local/share/fonts`, `/usr/share/fonts`) for `*NerdFontMono*.ttf` or configured terminal font families.
-  3. **Embedded Base + Nerd Symbols Fallback**: Embed a compact monospace TTF and `SymbolsNerdFontMono-Regular.ttf` via `go:embed` so PUA icons render even in bare headless containers.
+  3. **Embedded Base + Nerd Symbols Fallback**: Embed a compact monospace TTF (`gomono` / `gomonobold`) paired with a built-in Nerd Symbols PUA icon fallback renderer so Private Use Area icons (folders, files, git branches, status symbols, and devicons) render cleanly even in bare headless containers without external font files.
   4. **OS System Font Fallback**: Query standard OS fallback fonts if a glyph is still unmapped.
 - **Rationale**: Guarantees pixel-perfect TUI borders and status bars while supporting Nerd Font icons both on developer laptops and in minimal CI/container environments.
 
 ### 5. Watch Mode (`taimux attach -w`) Architecture
-- **Decision**: Implement `taimux attach -w <name>` by attaching a `tmux` client with read-only and size-ignoring flags (`attach-session -t <name> -r -f read-only,ignore-size`), enabling a custom `taimux` status bar HUD on that session (`[TAIMUX WATCH] <name> | [q/C-b d] Detach | [C-k] EMERGENCY KILL`), and binding `C-k` in a dedicated watch keytable (or root binding active for the watch client) to `kill-session -t <name>`.
+- **Decision**: Implement `taimux attach -w <name>` by attaching a `tmux` client with read-only and size-ignoring flags (`attach-session -t <name> -r -f read-only,ignore-size`), enabling a custom `taimux` status bar HUD on that session (`[TAIMUX WATCH] <name> | [q/C-b d] Detach | [C-k] EMERGENCY KILL`), binding `C-k` in the root keytable to `kill-session -t <name>`, and cleaning up the HUD and `C-k` binding when the watch client detaches.
 - **Rationale**: Leverages native `tmux` read-only client isolation (`ignore-size` + `read-only`) while giving the human operator a single-keypress kill switch.
 
 ### 6. Package Architecture
@@ -67,5 +67,5 @@ internal/
 ## Risks / Trade-offs
 
 - **[Risk] Interactive commands run via `taimux exec` hang waiting for input** → **Mitigation**: Enforce a default configurable `--timeout` on `exec` (e.g., 30s) that returns partial captured output and advises the agent to either pass non-interactive flags or use `taimux send` to answer the prompt.
-- **[Risk] Embedded font assets increase binary size** → **Mitigation**: Embed only a single regular/bold monospace face plus `SymbolsNerdFontMono-Regular.ttf` (~3–4MB total compressed in the binary), keeping the total binary size under ~15MB.
+- **[Risk] Embedded font assets increase binary size** → **Mitigation**: Embed only a single regular/bold monospace face (`gomono`/`gomonobold`) plus a built-in procedural Nerd Symbols PUA fallback renderer, keeping the total binary size compact (~5MB).
 - **[Risk] macOS `sandbox-exec` is marked deprecated by Apple** → **Mitigation**: Keep the sandbox driver behind a clean `SandboxDriver` interface (`WrapCommand(cmd []string, policy Policy) ([]string, error)`) so it works today with `sandbox-exec` on macOS and `bwrap` on Linux, and can easily support container/VM backends.

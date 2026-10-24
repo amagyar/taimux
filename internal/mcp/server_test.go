@@ -1,0 +1,148 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image/png"
+	"net"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/adev/taimux/internal/config"
+	"github.com/adev/taimux/internal/tmux"
+)
+
+func requireUnixSocketForMCP(t *testing.T) {
+	t.Helper()
+	sockPath := filepath.Join("/tmp", fmt.Sprintf("taimux-mcp-check-%d.sock", time.Now().UnixNano()))
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("unix socket bind not permitted: %v", err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("unix socket connect not permitted: %v", err)
+	}
+	_ = c.Close()
+}
+
+func TestMCPInitializeAndToolsList(t *testing.T) {
+	cfg := config.Default()
+	srv := NewServer(cfg, nil)
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	if err := srv.Serve(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("Serve failed: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 JSON-RPC responses (notification ignored), got %d:\n%s", len(lines), out.String())
+	}
+
+	// Verify tools/list contains all 6 tools
+	for _, wantTool := range []string{
+		"taimux_start",
+		"taimux_list",
+		"taimux_kill",
+		"taimux_exec",
+		"taimux_send",
+		"taimux_capture",
+	} {
+		if !strings.Contains(lines[1], wantTool) {
+			t.Errorf("expected tools/list response to contain %q, got: %s", wantTool, lines[1])
+		}
+	}
+}
+
+func TestMCPToolsCallWithScreenshot(t *testing.T) {
+	requireUnixSocketForMCP(t)
+	socket := fmt.Sprintf("taimux-mcp-%d", time.Now().UnixNano())
+	cfg := config.Default()
+	cfg.Tmux.Socket = socket
+
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+
+	srv := NewServer(cfg, client)
+
+	// 1. Call taimux_start
+	startResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`1`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_start","arguments":{"name":"mcp-ui","cols":90,"rows":25}}`),
+	})
+	if startResp.Error != nil {
+		t.Fatalf("taimux_start failed: %+v", startResp.Error)
+	}
+
+	// 2. Call taimux_exec
+	execResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`2`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_exec","arguments":{"name":"mcp-ui","command":"echo MCP_EXEC_OK"}}`),
+	})
+	execRes, ok := execResp.Result.(CallToolResult)
+	if !ok || execRes.IsError || !strings.Contains(execRes.Content[0].Text, "MCP_EXEC_OK") {
+		t.Fatalf("unexpected taimux_exec result: %+v", execResp.Result)
+	}
+
+	// 3. Call taimux_capture with screenshot: true and ruler: true
+	capResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`3`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"mcp-ui","screenshot":true,"ruler":true}}`),
+	})
+	capRes, ok := capResp.Result.(CallToolResult)
+	if !ok || capRes.IsError {
+		t.Fatalf("unexpected taimux_capture result: %+v", capResp.Result)
+	}
+	if len(capRes.Content) != 2 {
+		t.Fatalf("expected 2 content blocks (text + image/png), got %d", len(capRes.Content))
+	}
+	if capRes.Content[0].Type != "text" || !strings.Contains(capRes.Content[0].Text, "MCP_EXEC_OK") {
+		t.Fatalf("unexpected text content block: %+v", capRes.Content[0])
+	}
+	if capRes.Content[1].Type != "image" || capRes.Content[1].MimeType != "image/png" {
+		t.Fatalf("unexpected image content block: %+v", capRes.Content[1])
+	}
+	pngBytes, err := base64.StdEncoding.DecodeString(capRes.Content[1].Data)
+	if err != nil {
+		t.Fatalf("failed to decode base64 PNG: %v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+		t.Fatalf("invalid PNG in MCP image content block: %v", err)
+	}
+
+	// 4. Call taimux_kill
+	killResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`4`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_kill","arguments":{"name":"mcp-ui"}}`),
+	})
+	if killResp.Error != nil {
+		t.Fatalf("taimux_kill failed: %+v", killResp.Error)
+	}
+}

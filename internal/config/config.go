@@ -1,0 +1,210 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config represents the merged configuration for taimux.
+type Config struct {
+	Tmux       TmuxConfig       `yaml:"tmux"`
+	Viewport   ViewportConfig   `yaml:"viewport"`
+	Sandbox    SandboxConfig    `yaml:"sandbox"`
+	Screenshot ScreenshotConfig `yaml:"screenshot"`
+}
+
+// TmuxConfig configures the isolated tmux server and binary path.
+type TmuxConfig struct {
+	Binary string `yaml:"binary"`
+	Socket string `yaml:"socket"`
+}
+
+// ViewportConfig configures the default fixed terminal dimensions.
+type ViewportConfig struct {
+	Cols int `yaml:"cols"`
+	Rows int `yaml:"rows"`
+}
+
+// SandboxConfig configures process sandboxing for spawned sessions.
+type SandboxConfig struct {
+	Enabled       bool     `yaml:"enabled"`
+	Driver        string   `yaml:"driver"`
+	AllowNetwork  bool     `yaml:"allow_network"`
+	WritablePaths []string `yaml:"writable_paths"`
+	DockerImage   string   `yaml:"docker_image"`
+	CustomCommand []string `yaml:"custom_command"`
+}
+
+// ScreenshotConfig configures the built-in ANSI-to-PNG rasterizer.
+type ScreenshotConfig struct {
+	Font       string  `yaml:"font"`
+	FontSize   float64 `yaml:"font_size"`
+	ShowCursor bool    `yaml:"show_cursor"`
+	Ruler      bool    `yaml:"ruler"`
+	Theme      string  `yaml:"theme"`
+	OutputDir  string  `yaml:"output_dir"`
+}
+
+// Overrides holds optional CLI flag overrides applied on top of YAML configs.
+type Overrides struct {
+	TmuxBinary     *string
+	TmuxSocket     *string
+	Cols           *int
+	Rows           *int
+	SandboxEnabled *bool
+	SandboxDriver  *string
+	AllowNetwork   *bool
+	Font           *string
+	ShowCursor     *bool
+	Ruler          *bool
+	OutputDir      *string
+}
+
+// Default returns a Config populated with built-in defaults.
+func Default() Config {
+	return Config{
+		Tmux: TmuxConfig{
+			Binary: "",
+			Socket: "taimux",
+		},
+		Viewport: ViewportConfig{
+			Cols: 120,
+			Rows: 36,
+		},
+		Sandbox: SandboxConfig{
+			Enabled:       false,
+			Driver:        "auto",
+			AllowNetwork:  true,
+			WritablePaths: []string{".", "/tmp"},
+			DockerImage:   "alpine:latest",
+		},
+		Screenshot: ScreenshotConfig{
+			Font:       "",
+			FontSize:   14.0,
+			ShowCursor: true,
+			Ruler:      false,
+			Theme:      "dracula",
+			OutputDir:  "/tmp/taimux-shots",
+		},
+	}
+}
+
+// Load loads the default configuration, merges the global config file (if present),
+// merges the nearest project-local .taimux.yaml starting at workDir (if present),
+// and applies any non-nil CLI Overrides.
+func Load(workDir string, overrides *Overrides) (Config, error) {
+	globalPath := resolveGlobalConfigPath()
+	return LoadFromPaths(globalPath, workDir, overrides)
+}
+
+// LoadFromPaths loads configuration using an explicit globalConfigPath and project search root workDir.
+func LoadFromPaths(globalConfigPath string, workDir string, overrides *Overrides) (Config, error) {
+	cfg := Default()
+
+	if globalConfigPath != "" {
+		if err := mergeYAMLFile(&cfg, globalConfigPath); err != nil {
+			return cfg, fmt.Errorf("load global config %s: %w", globalConfigPath, err)
+		}
+	}
+
+	if workDir != "" {
+		if projectFile := findProjectConfig(workDir); projectFile != "" {
+			if err := mergeYAMLFile(&cfg, projectFile); err != nil {
+				return cfg, fmt.Errorf("load project config %s: %w", projectFile, err)
+			}
+		}
+	}
+
+	if overrides != nil {
+		cfg.ApplyOverrides(*overrides)
+	}
+
+	return cfg, nil
+}
+
+// ApplyOverrides applies non-nil CLI flag overrides to the Config.
+func (c *Config) ApplyOverrides(o Overrides) {
+	if o.TmuxBinary != nil {
+		c.Tmux.Binary = *o.TmuxBinary
+	}
+	if o.TmuxSocket != nil {
+		c.Tmux.Socket = *o.TmuxSocket
+	}
+	if o.Cols != nil {
+		c.Viewport.Cols = *o.Cols
+	}
+	if o.Rows != nil {
+		c.Viewport.Rows = *o.Rows
+	}
+	if o.SandboxEnabled != nil {
+		c.Sandbox.Enabled = *o.SandboxEnabled
+	}
+	if o.SandboxDriver != nil {
+		c.Sandbox.Driver = *o.SandboxDriver
+	}
+	if o.AllowNetwork != nil {
+		c.Sandbox.AllowNetwork = *o.AllowNetwork
+	}
+	if o.Font != nil {
+		c.Screenshot.Font = *o.Font
+	}
+	if o.ShowCursor != nil {
+		c.Screenshot.ShowCursor = *o.ShowCursor
+	}
+	if o.Ruler != nil {
+		c.Screenshot.Ruler = *o.Ruler
+	}
+	if o.OutputDir != nil {
+		c.Screenshot.OutputDir = *o.OutputDir
+	}
+}
+
+func resolveGlobalConfigPath() string {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "taimux", "config.yaml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "taimux", "config.yaml")
+}
+
+func findProjectConfig(startDir string) string {
+	dir, err := filepath.Abs(startDir)
+	if err != nil {
+		return ""
+	}
+	for {
+		for _, name := range []string{".taimux.yaml", ".taimux.yml"} {
+			candidate := filepath.Join(dir, name)
+			info, err := os.Stat(candidate)
+			if err == nil && !info.IsDir() {
+				return candidate
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+func mergeYAMLFile(cfg *Config, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return err
+	}
+	return nil
+}

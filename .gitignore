@@ -1,0 +1,12 @@
+# Binaries
+/taimux
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test artifacts
+*.test
+*.out
+/coverage.txt
