@@ -89,3 +89,119 @@ func TestSendKeysWaitForAndSettle(t *testing.T) {
 		t.Fatalf("expected ErrWaitTimeout, got %v", err)
 	}
 }
+
+func TestWaitForNewNonBlankSettleScrollbackStylesAndWait(t *testing.T) {
+	requireUnixSocket(t)
+	socket := fmt.Sprintf("taimux-erg-%d", time.Now().UnixNano())
+	client, err := NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(context.Background())
+	})
+
+	_, err = client.Start(ctx, StartOptions{
+		Name:    "chat",
+		Cols:    80,
+		Rows:    10,
+		Command: []string{"/bin/sh"},
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	// 1. Seed initial "And now?" prompt on screen
+	if _, err := client.Send(ctx, SendOptions{
+		Session: "chat",
+		Keys:    []string{"-l", "printf 'Answer 1\\nAnd now?\\n'"},
+		Enter:   true,
+		WaitFor: "^And now\\?$",
+		Timeout: 3 * time.Second,
+	}); err != nil {
+		t.Fatalf("initial Send failed: %v", err)
+	}
+
+	// 2. Send a second turn that sleeps 150ms before printing a 2nd "And now?" and verify WaitForNew
+	// does NOT match the stale 1st "And now?" immediately.
+	start := time.Now()
+	resNew, err := client.Send(ctx, SendOptions{
+		Session:    "chat",
+		Keys:       []string{"-l", "sleep 0.15; printf 'Answer 2\\nAnd now?\\n'"},
+		Enter:      true,
+		WaitForNew: "^And now\\?$",
+		Timeout:    3 * time.Second,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Send with WaitForNew failed: %v", err)
+	}
+	if elapsed < 120*time.Millisecond || !strings.Contains(resNew.Text, "Answer 2") {
+		t.Fatalf("expected WaitForNew to wait >=120ms for Answer 2, elapsed=%s text=\n%s", elapsed, resNew.Text)
+	}
+
+	// 3. Test non-blank --settle on a freshly started slow-drawing session
+	_, err = client.Start(ctx, StartOptions{
+		Name:    "slow-tui",
+		Cols:    80,
+		Rows:    10,
+		Command: []string{"/bin/sh", "-c", "sleep 0.25; printf '\\033[1;32mFIRST_FRAME_DRAWN\\033[0m\\n'; sleep 10"},
+	})
+	if err != nil {
+		t.Fatalf("Start slow-tui failed: %v", err)
+	}
+	settleSnap, err := client.Capture(ctx, CaptureOptions{
+		Session: "slow-tui",
+		Settle:  100 * time.Millisecond,
+		Timeout: 3 * time.Second,
+		Styles:  true,
+	})
+	if err != nil {
+		t.Fatalf("Capture slow-tui with Settle failed: %v", err)
+	}
+	if !strings.Contains(settleSnap.Text, "FIRST_FRAME_DRAWN") {
+		t.Fatalf("expected Settle to wait past initial blank screen for FIRST_FRAME_DRAWN, got:\n%s", settleSnap.Text)
+	}
+	if len(settleSnap.Styles) == 0 || settleSnap.Styles[0].Text != "FIRST_FRAME_DRAWN" || !settleSnap.Styles[0].Bold {
+		t.Fatalf("expected Styles to include bold FIRST_FRAME_DRAWN span, got: %+v", settleSnap.Styles)
+	}
+
+	// 4. Test Scrollback capturing lines scrolled off a 10-row viewport
+	if _, err := client.Exec(ctx, ExecOptions{
+		Session: "chat",
+		Command: "i=1; while [ $i -le 25 ]; do printf 'SCROLL_LINE_%02d\\n' $i; i=$((i+1)); done",
+		Timeout: 5 * time.Second,
+	}); err != nil {
+		t.Fatalf("Exec scroll lines failed: %v", err)
+	}
+	noScrollSnap, err := client.Capture(ctx, CaptureOptions{Session: "chat"})
+	if err != nil {
+		t.Fatalf("Capture without scrollback failed: %v", err)
+	}
+	if strings.Contains(noScrollSnap.Text, "SCROLL_LINE_01") {
+		t.Fatalf("expected SCROLL_LINE_01 to have scrolled off 10-row viewport, got:\n%s", noScrollSnap.Text)
+	}
+	scrollSnap, err := client.Capture(ctx, CaptureOptions{
+		Session:    "chat",
+		Scrollback: 40,
+	})
+	if err != nil {
+		t.Fatalf("Capture with Scrollback=40 failed: %v", err)
+	}
+	if !strings.Contains(scrollSnap.Text, "SCROLL_LINE_01") || !strings.Contains(scrollSnap.Text, "SCROLL_LINE_25") {
+		t.Fatalf("expected Scrollback=40 to include both SCROLL_LINE_01 and SCROLL_LINE_25, got:\n%s", scrollSnap.Text)
+	}
+
+	// 5. Test Client.Wait (--for)
+	waitStart := time.Now()
+	if _, err := client.Wait(ctx, WaitOptions{
+		Session: "chat",
+		For:     100 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("Wait failed: %v", err)
+	}
+	if time.Since(waitStart) < 90*time.Millisecond {
+		t.Fatalf("expected Wait(100ms) to pause at least 90ms")
+	}
+}

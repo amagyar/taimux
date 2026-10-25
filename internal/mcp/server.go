@@ -272,9 +272,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Enter      bool     `json:"enter"`
 			SettleMs   int      `json:"settle_ms"`
 			WaitFor    string   `json:"wait_for"`
+			WaitForNew string   `json:"wait_for_new"`
 			TimeoutMs  int      `json:"timeout_ms"`
+			Scrollback int      `json:"scrollback"`
+			Styles     bool     `json:"styles"`
 			Screenshot bool     `json:"screenshot"`
 			Ruler      bool     `json:"ruler"`
+			Region     string   `json:"region"`
+			Scale      float64  `json:"scale"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errorToolResult(err)
@@ -284,34 +289,42 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
 		res, err := s.Client.Send(ctx, tmux.SendOptions{
-			Session: args.Name,
-			Keys:    args.Keys,
-			Enter:   args.Enter,
-			Settle:  time.Duration(args.SettleMs) * time.Millisecond,
-			WaitFor: args.WaitFor,
-			Timeout: timeout,
+			Session:    args.Name,
+			Keys:       args.Keys,
+			Enter:      args.Enter,
+			Settle:     time.Duration(args.SettleMs) * time.Millisecond,
+			WaitFor:    args.WaitFor,
+			WaitForNew: args.WaitForNew,
+			Timeout:    timeout,
+			Scrollback: args.Scrollback,
+			Styles:     args.Styles,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
 		}
-		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, err != nil)
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
 
 	case "taimux_mouse":
 		var args struct {
-			Name            string `json:"name"`
-			Action          string `json:"action"`
-			Button          string `json:"button"`
-			Col             int    `json:"col"`
-			Row             int    `json:"row"`
-			ToCol           int    `json:"to_col"`
-			ToRow           int    `json:"to_row"`
-			ScrollDirection string `json:"scroll_direction"`
-			ScrollLines     int    `json:"scroll_lines"`
-			SettleMs        int    `json:"settle_ms"`
-			WaitFor         string `json:"wait_for"`
-			TimeoutMs       int    `json:"timeout_ms"`
-			Screenshot      bool   `json:"screenshot"`
-			Ruler           bool   `json:"ruler"`
+			Name            string  `json:"name"`
+			Action          string  `json:"action"`
+			Button          string  `json:"button"`
+			Col             int     `json:"col"`
+			Row             int     `json:"row"`
+			ToCol           int     `json:"to_col"`
+			ToRow           int     `json:"to_row"`
+			ScrollDirection string  `json:"scroll_direction"`
+			ScrollLines     int     `json:"scroll_lines"`
+			SettleMs        int     `json:"settle_ms"`
+			WaitFor         string  `json:"wait_for"`
+			WaitForNew      string  `json:"wait_for_new"`
+			TimeoutMs       int     `json:"timeout_ms"`
+			Scrollback      int     `json:"scrollback"`
+			Styles          bool    `json:"styles"`
+			Screenshot      bool    `json:"screenshot"`
+			Ruler           bool    `json:"ruler"`
+			Region          string  `json:"region"`
+			Scale           float64 `json:"scale"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errorToolResult(err)
@@ -332,21 +345,66 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			ScrollLines:     args.ScrollLines,
 			Settle:          time.Duration(args.SettleMs) * time.Millisecond,
 			WaitFor:         args.WaitFor,
+			WaitForNew:      args.WaitForNew,
 			Timeout:         timeout,
+			Scrollback:      args.Scrollback,
+			Styles:          args.Styles,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
 		}
-		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, err != nil)
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
+
+	case "taimux_wait":
+		var args struct {
+			Name       string  `json:"name"`
+			ForMs      int     `json:"for_ms"`
+			SettleMs   int     `json:"settle_ms"`
+			WaitFor    string  `json:"wait_for"`
+			WaitForNew string  `json:"wait_for_new"`
+			TimeoutMs  int     `json:"timeout_ms"`
+			Scrollback int     `json:"scrollback"`
+			Styles     bool    `json:"styles"`
+			Screenshot bool    `json:"screenshot"`
+			Ruler      bool    `json:"ruler"`
+			Region     string  `json:"region"`
+			Scale      float64 `json:"scale"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorToolResult(err)
+		}
+		timeout := 10 * time.Second
+		if args.TimeoutMs > 0 {
+			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
+		}
+		res, err := s.Client.Wait(ctx, tmux.WaitOptions{
+			Session:    args.Name,
+			For:        time.Duration(args.ForMs) * time.Millisecond,
+			Settle:     time.Duration(args.SettleMs) * time.Millisecond,
+			WaitFor:    args.WaitFor,
+			WaitForNew: args.WaitForNew,
+			Timeout:    timeout,
+			Scrollback: args.Scrollback,
+			Styles:     args.Styles,
+		})
+		if err != nil && res == nil {
+			return errorToolResult(err)
+		}
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
 
 	case "taimux_capture":
 		var args struct {
-			Name       string `json:"name"`
-			SettleMs   int    `json:"settle_ms"`
-			WaitFor    string `json:"wait_for"`
-			TimeoutMs  int    `json:"timeout_ms"`
-			Screenshot bool   `json:"screenshot"`
-			Ruler      bool   `json:"ruler"`
+			Name       string  `json:"name"`
+			SettleMs   int     `json:"settle_ms"`
+			WaitFor    string  `json:"wait_for"`
+			WaitForNew string  `json:"wait_for_new"`
+			TimeoutMs  int     `json:"timeout_ms"`
+			Scrollback int     `json:"scrollback"`
+			Styles     bool    `json:"styles"`
+			Screenshot bool    `json:"screenshot"`
+			Ruler      bool    `json:"ruler"`
+			Region     string  `json:"region"`
+			Scale      float64 `json:"scale"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errorToolResult(err)
@@ -357,15 +415,18 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		res, err := s.Client.Capture(ctx, tmux.CaptureOptions{
 			Session:     args.Name,
-			IncludeANSI: args.Screenshot,
+			IncludeANSI: args.Screenshot || args.Styles,
 			Settle:      time.Duration(args.SettleMs) * time.Millisecond,
 			WaitFor:     args.WaitFor,
+			WaitForNew:  args.WaitForNew,
 			Timeout:     timeout,
+			Scrollback:  args.Scrollback,
+			Styles:      args.Styles,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
 		}
-		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, err != nil)
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
 
 	default:
 		return errorToolResult(fmt.Errorf("unknown tool %q", name))
@@ -381,22 +442,19 @@ func marshalJSONNoHTML(v any) []byte {
 	return []byte(strings.TrimRight(buf.String(), "\n"))
 }
 
-func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreenshot bool, ruler bool, isErr bool) CallToolResult {
-	data := marshalJSONNoHTML(res)
-	blocks := []ContentBlock{
-		{
-			Type: "text",
-			Text: string(data),
-		},
-	}
-
+func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreenshot bool, ruler bool, regionSpec string, scale float64, isErr bool) CallToolResult {
+	var pngBytes []byte
 	if includeScreenshot && res != nil {
+		reg, err := render.ParseCropRegion(regionSpec)
+		if err != nil {
+			return errorToolResult(err)
+		}
 		ansiText := res.ANSI
 		if ansiText == "" {
 			ansiText = res.Text
 		}
 		useRuler := s.Config.Screenshot.Ruler || ruler
-		pngBytes, err := render.RenderPNG(render.RasterOptions{
+		rasterOpts := render.RasterOptions{
 			Session:       res.Session,
 			ANSI:          ansiText,
 			Cols:          res.Cols,
@@ -406,18 +464,35 @@ func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreensh
 			CursorVisible: res.CursorVisible,
 			ShowCursor:    s.Config.Screenshot.ShowCursor,
 			Ruler:         useRuler,
+			Region:        reg,
+			Scale:         scale,
 			Font:          s.Config.Screenshot.Font,
 			FontSize:      s.Config.Screenshot.FontSize,
 			Theme:         s.Config.Screenshot.Theme,
 			OutputDir:     s.Config.Screenshot.OutputDir,
-		})
-		if err == nil {
-			blocks = append(blocks, ContentBlock{
-				Type:     "image",
-				Data:     base64.StdEncoding.EncodeToString(pngBytes),
-				MimeType: "image/png",
-			})
 		}
+		img := render.Rasterize(rasterOpts)
+		res.ScreenshotWidth = img.Bounds().Dx()
+		res.ScreenshotHeight = img.Bounds().Dy()
+		encoded, err := render.EncodePNG(img)
+		if err == nil {
+			pngBytes = encoded
+		}
+	}
+
+	data := marshalJSONNoHTML(res)
+	blocks := []ContentBlock{
+		{
+			Type: "text",
+			Text: string(data),
+		},
+	}
+	if len(pngBytes) > 0 {
+		blocks = append(blocks, ContentBlock{
+			Type:     "image",
+			Data:     base64.StdEncoding.EncodeToString(pngBytes),
+			MimeType: "image/png",
+		})
 	}
 
 	return CallToolResult{
@@ -508,14 +583,19 @@ func ToolDefinitions() []ToolDefinition {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name":       map[string]any{"type": "string", "description": "Target session name"},
-					"keys":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys or text to send"},
-					"enter":      map[string]any{"type": "boolean", "description": "Append Enter key"},
-					"settle_ms":  map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms"},
-					"wait_for":   map[string]any{"type": "string", "description": "Regex pattern to wait for"},
-					"timeout_ms": map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
-					"screenshot": map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
-					"ruler":      map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+					"name":         map[string]any{"type": "string", "description": "Target session name"},
+					"keys":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys or text to send"},
+					"enter":        map[string]any{"type": "boolean", "description": "Append Enter key"},
+					"settle_ms":    map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms (after first non-blank frame)"},
+					"wait_for":     map[string]any{"type": "string", "description": "Regex pattern to wait for"},
+					"wait_for_new": map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match beyond pre-send baseline"},
+					"timeout_ms":   map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
+					"scrollback":   map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
+					"styles":       map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
+					"screenshot":   map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
+					"ruler":        map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+					"region":       map[string]any{"type": "string", "description": "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)"},
+					"scale":        map[string]any{"type": "number", "description": "Scale screenshot image dimensions by factor"},
 				},
 				"required": []string{"name", "keys"},
 			},
@@ -537,25 +617,57 @@ func ToolDefinitions() []ToolDefinition {
 					"scroll_lines":     map[string]any{"type": "integer", "description": "Number of scroll wheel ticks when action is scroll (default 3)"},
 					"settle_ms":        map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms"},
 					"wait_for":         map[string]any{"type": "string", "description": "Regex pattern to wait for"},
+					"wait_for_new":     map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match beyond pre-click baseline"},
 					"timeout_ms":       map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
+					"scrollback":       map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
+					"styles":           map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
 					"screenshot":       map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
 					"ruler":            map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+					"region":           map[string]any{"type": "string", "description": "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)"},
+					"scale":            map[string]any{"type": "number", "description": "Scale screenshot image dimensions by factor"},
 				},
 				"required": []string{"name", "col", "row"},
 			},
 		},
 		{
-			Name:        "taimux_capture",
-			Description: "Capture the current visible viewport text, cursor coordinates, metadata, and optional PNG screenshot.",
+			Name:        "taimux_wait",
+			Description: "Pause for a fixed duration or wait for terminal settle / regex conditions on a session.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name":       map[string]any{"type": "string", "description": "Target session name"},
-					"settle_ms":  map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms"},
-					"wait_for":   map[string]any{"type": "string", "description": "Regex pattern to wait for"},
-					"timeout_ms": map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
-					"screenshot": map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
-					"ruler":      map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+					"name":         map[string]any{"type": "string", "description": "Target session name"},
+					"for_ms":       map[string]any{"type": "integer", "description": "Fixed duration in milliseconds to pause before checking conditions"},
+					"settle_ms":    map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms"},
+					"wait_for":     map[string]any{"type": "string", "description": "Regex pattern to wait for"},
+					"wait_for_new": map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match"},
+					"timeout_ms":   map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
+					"scrollback":   map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
+					"styles":       map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
+					"screenshot":   map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
+					"ruler":        map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+					"region":       map[string]any{"type": "string", "description": "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)"},
+					"scale":        map[string]any{"type": "number", "description": "Scale screenshot image dimensions by factor"},
+				},
+				"required": []string{"name"},
+			},
+		},
+		{
+			Name:        "taimux_capture",
+			Description: "Capture the current visible viewport text, cursor coordinates, metadata, optional scrollback/styles, and optional PNG screenshot.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":         map[string]any{"type": "string", "description": "Target session name"},
+					"settle_ms":    map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms (after first non-blank frame)"},
+					"wait_for":     map[string]any{"type": "string", "description": "Regex pattern to wait for"},
+					"wait_for_new": map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match"},
+					"timeout_ms":   map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
+					"scrollback":   map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
+					"styles":       map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
+					"screenshot":   map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
+					"ruler":        map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+					"region":       map[string]any{"type": "string", "description": "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)"},
+					"scale":        map[string]any{"type": "number", "description": "Scale screenshot image dimensions by factor"},
 				},
 				"required": []string{"name"},
 			},

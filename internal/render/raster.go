@@ -6,12 +6,51 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
+
+// CropRegion defines a 0-based rectangular sub-grid in terminal cells (Col, Row, Width, Height).
+type CropRegion struct {
+	Col    int `json:"col"`
+	Row    int `json:"row"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// ParseCropRegion parses a "col,row,w,h" specification string into a CropRegion.
+func ParseCropRegion(spec string) (*CropRegion, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil, nil
+	}
+	parts := strings.Split(spec, ",")
+	if len(parts) != 4 {
+		return nil, fmt.Errorf("invalid --region %q: expected col,row,w,h (e.g. 10,5,40,12)", spec)
+	}
+	vals := make([]int, 4)
+	for i, p := range parts {
+		v, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil {
+			return nil, fmt.Errorf("invalid --region %q: %w", spec, err)
+		}
+		vals[i] = v
+	}
+	if vals[0] < 0 || vals[1] < 0 || vals[2] <= 0 || vals[3] <= 0 {
+		return nil, fmt.Errorf("invalid --region %q: col/row must be >= 0 and w/h must be > 0", spec)
+	}
+	return &CropRegion{
+		Col:    vals[0],
+		Row:    vals[1],
+		Width:  vals[2],
+		Height: vals[3],
+	}, nil
+}
 
 // RasterOptions configures ANSI-to-PNG screenshot rendering.
 type RasterOptions struct {
@@ -24,6 +63,8 @@ type RasterOptions struct {
 	CursorVisible bool
 	ShowCursor    bool
 	Ruler         bool
+	Region        *CropRegion
+	Scale         float64
 	Font          string
 	FontSize      float64
 	Theme         string
@@ -52,7 +93,7 @@ func GetFontPipeline(preferredFont string, fontSize float64) *FontPipeline {
 }
 
 // Rasterize builds a CellGrid from opts.ANSI and renders it to an *image.RGBA buffer
-// with optional synthetic cursor highlighting and coordinate ruler margins.
+// with optional synthetic cursor highlighting, coordinate ruler margins, region cropping, and scaling.
 func Rasterize(opts RasterOptions) *image.RGBA {
 	theme := ResolveTheme(opts.Theme)
 	grid := ParseANSI(opts.ANSI, opts.Cols, opts.Rows, theme)
@@ -60,8 +101,87 @@ func Rasterize(opts RasterOptions) *image.RGBA {
 	grid.CursorY = opts.CursorY
 	grid.CursorVisible = opts.CursorVisible
 
+	if opts.Region != nil {
+		grid = cropCellGrid(grid, opts.Region)
+	}
+
 	pipeline := GetFontPipeline(opts.Font, opts.FontSize)
-	return RasterizeGrid(grid, pipeline, opts.ShowCursor, opts.Ruler)
+	img := RasterizeGrid(grid, pipeline, opts.ShowCursor, opts.Ruler)
+	if opts.Scale > 0 && opts.Scale != 1.0 {
+		dstW := int(math.Round(float64(img.Bounds().Dx()) * opts.Scale))
+		dstH := int(math.Round(float64(img.Bounds().Dy()) * opts.Scale))
+		if dstW > 0 && dstH > 0 {
+			img = scaleRGBA(img, dstW, dstH)
+		}
+	}
+	return img
+}
+
+func cropCellGrid(grid *CellGrid, reg *CropRegion) *CellGrid {
+	startCol := reg.Col
+	if startCol < 0 {
+		startCol = 0
+	}
+	if startCol >= grid.Cols {
+		startCol = grid.Cols - 1
+	}
+	startRow := reg.Row
+	if startRow < 0 {
+		startRow = 0
+	}
+	if startRow >= grid.Rows {
+		startRow = grid.Rows - 1
+	}
+
+	endCol := startCol + reg.Width
+	if endCol > grid.Cols {
+		endCol = grid.Cols
+	}
+	endRow := startRow + reg.Height
+	if endRow > grid.Rows {
+		endRow = grid.Rows
+	}
+
+	subCols := endCol - startCol
+	subRows := endRow - startRow
+	sub := NewCellGrid(subCols, subRows, grid.Theme)
+	sub.OffsetCol = startCol
+	sub.OffsetRow = startRow
+	sub.CursorX = grid.CursorX - startCol
+	sub.CursorY = grid.CursorY - startRow
+	sub.CursorVisible = grid.CursorVisible
+	for r := 0; r < subRows; r++ {
+		copy(sub.Cells[r], grid.Cells[startRow+r][startCol:endCol])
+	}
+	return sub
+}
+
+func scaleRGBA(src *image.RGBA, dstW, dstH int) *image.RGBA {
+	srcB := src.Bounds()
+	srcW := srcB.Dx()
+	srcH := srcB.Dy()
+	if srcW <= 0 || srcH <= 0 || (srcW == dstW && srcH == dstH) {
+		return src
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for dy := 0; dy < dstH; dy++ {
+		sy := dy * srcH / dstH
+		if sy >= srcH {
+			sy = srcH - 1
+		}
+		sRow := sy * src.Stride
+		dRow := dy * dst.Stride
+		for dx := 0; dx < dstW; dx++ {
+			sx := dx * srcW / dstW
+			if sx >= srcW {
+				sx = srcW - 1
+			}
+			sIdx := sRow + sx*4
+			dIdx := dRow + dx*4
+			copy(dst.Pix[dIdx:dIdx+4], src.Pix[sIdx:sIdx+4])
+		}
+	}
+	return dst
 }
 
 // RasterizeGrid renders a parsed CellGrid into an *image.RGBA image.
@@ -131,9 +251,10 @@ func drawRulerOverlay(img *image.RGBA, grid *CellGrid, p *FontPipeline, originX,
 
 	// Column numbers along top ruler (every 10 columns, plus ticks every 5)
 	for c := 0; c < grid.Cols; c++ {
+		absCol := grid.OffsetCol + c
 		px := originX + c*cw
-		if c%10 == 0 {
-			label := strconv.Itoa(c)
+		if absCol%10 == 0 || c == 0 {
+			label := strconv.Itoa(absCol)
 			for i, chRune := range label {
 				if c+i >= grid.Cols {
 					break
@@ -142,15 +263,16 @@ func drawRulerOverlay(img *image.RGBA, grid *CellGrid, p *FontPipeline, originX,
 				blitAlphaMask(img, px+i*cw, 0, mask, gutterFG)
 			}
 			fillRGBARect(img, px, originY-3, px+1, originY, gutterFG)
-		} else if c%5 == 0 {
+		} else if absCol%5 == 0 {
 			fillRGBARect(img, px, originY-2, px+1, originY, borderCol)
 		}
 	}
 
 	// Row numbers along left ruler
 	for r := 0; r < grid.Rows; r++ {
+		absRow := grid.OffsetRow + r
 		py := originY + r*ch
-		label := fmt.Sprintf("%3d", r)
+		label := fmt.Sprintf("%3d", absRow)
 		for i, chRune := range label {
 			if chRune == ' ' {
 				continue

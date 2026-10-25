@@ -48,7 +48,10 @@ type MouseOptions struct {
 	ScrollLines     int
 	Settle          time.Duration
 	WaitFor         string
+	WaitForNew      string
 	Timeout         time.Duration
+	Scrollback      int
+	Styles          bool
 }
 
 // ValidateMouseBounds verifies that 0-based (Col, Row) and optional drag destination
@@ -188,6 +191,14 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 		return nil, err
 	}
 
+	var baselineText *string
+	if opts.WaitForNew != "" {
+		if baseSnap, err := c.captureSnapshot(ctx, session, false, opts.Scrollback, false); err == nil {
+			bt := baseSnap.Text
+			baselineText = &bt
+		}
+	}
+
 	for i, seq := range seqs {
 		if i > 0 && (opts.Action == MouseActionDoubleClick || opts.Action == MouseActionDrag) {
 			time.Sleep(25 * time.Millisecond)
@@ -198,10 +209,14 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 	}
 
 	return c.Capture(ctx, CaptureOptions{
-		Session:     session,
-		IncludeANSI: true,
-		Settle:      opts.Settle,
-		WaitFor:     opts.WaitFor,
-		Timeout:     opts.Timeout,
+		Session:      session,
+		IncludeANSI:  true,
+		Settle:       opts.Settle,
+		WaitFor:      opts.WaitFor,
+		WaitForNew:   opts.WaitForNew,
+		BaselineText: baselineText,
+		Timeout:      opts.Timeout,
+		Scrollback:   opts.Scrollback,
+		Styles:       opts.Styles,
 	})
 }

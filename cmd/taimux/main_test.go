@@ -455,3 +455,66 @@ func TestCLIFlightRecorderStartExecSendAndDifferentialFrames(t *testing.T) {
 		t.Fatalf("expected HTML replay to contain recorded command summary and base64 PNG frames")
 	}
 }
+
+func TestCLIWaitStylesScrollbackRegionScaleAndScreenshotPath(t *testing.T) {
+	requireUnixSocketForCLI(t)
+	socket := fmt.Sprintf("taimux-cli-erg-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	recBaseDir := t.TempDir()
+	if _, stderr, err := executeCLI(
+		"--socket", socket,
+		"start", "erg",
+		"--cols", "80", "--rows", "12",
+		"--record", "--record-dir", recBaseDir,
+		"--", "/bin/sh",
+	); err != nil {
+		t.Fatalf("start failed: %v (%s)", err, stderr)
+	}
+
+	// 1. Test `taimux wait erg --for 100ms` and verify it logs a "wait" event in events.jsonl
+	if _, stderr, err := executeCLI("--socket", socket, "wait", "erg", "--for", "100ms"); err != nil {
+		t.Fatalf("wait --for 100ms failed: %v (%s)", err, stderr)
+	}
+	rec, err := recorder.OpenSession(filepath.Join(recBaseDir, "erg"))
+	if err != nil {
+		t.Fatalf("OpenSession failed: %v", err)
+	}
+	events, _ := rec.ReadEvents()
+	foundWait := false
+	for _, ev := range events {
+		if ev.Type == "wait" {
+			foundWait = true
+			break
+		}
+	}
+	if !foundWait {
+		t.Fatalf("expected 'wait' event in events.jsonl, got: %+v", events)
+	}
+
+	// 2. Test `--styles` and `--screenshot` path reporting in text mode with `--region` and `--scale`
+	if _, stderr, err := executeCLI("--socket", socket, "send", "erg", `printf '\033[1;31mRED_ALERT\033[0m\n'`, "--enter", "--wait-for", "RED_ALERT"); err != nil {
+		t.Fatalf("send RED_ALERT failed: %v (%s)", err, stderr)
+	}
+
+	shotPath := filepath.Join(t.TempDir(), "cropped.png")
+	capText, stderr, err := executeCLI(
+		"--socket", socket,
+		"capture", "erg",
+		"--styles",
+		"--screenshot", shotPath,
+		"--region", "0,0,20,6",
+		"--scale", "2",
+	)
+	if err != nil {
+		t.Fatalf("capture with styles/region/scale failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(capText, "[styles]") || !strings.Contains(capText, "RED_ALERT") {
+		t.Fatalf("expected text output to include [styles] section with RED_ALERT, got:\n%s", capText)
+	}
+	if !strings.Contains(capText, "[screenshot: "+shotPath) {
+		t.Fatalf("expected text output to report saved screenshot path %s, got:\n%s", shotPath, capText)
+	}
+}

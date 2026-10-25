@@ -96,3 +96,45 @@ func TestRasterizeSpeedUnder50ms(t *testing.T) {
 	}
 	t.Logf("120x36 PNG with ruler rendered in %s (%d bytes)", elapsed, len(pngBytes))
 }
+
+func TestRasterizeRegionCropAndScale(t *testing.T) {
+	reg, err := ParseCropRegion("10,5,40,12")
+	if err != nil {
+		t.Fatalf("ParseCropRegion failed: %v", err)
+	}
+	if reg.Col != 10 || reg.Row != 5 || reg.Width != 40 || reg.Height != 12 {
+		t.Fatalf("unexpected parsed region: %+v", reg)
+	}
+
+	if _, err := ParseCropRegion("invalid"); err == nil {
+		t.Fatalf("expected error for invalid region spec")
+	}
+
+	p := GetFontPipeline("", 14.0)
+	opts := RasterOptions{
+		Session:  "crop-test",
+		ANSI:     "hello world",
+		Cols:     120,
+		Rows:     36,
+		Region:   reg,
+		Scale:    2.0,
+		Ruler:    false,
+		FontSize: 14.0,
+	}
+
+	pngBytes, err := RenderPNG(opts)
+	if err != nil {
+		t.Fatalf("RenderPNG with Region and Scale failed: %v", err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("png.Decode failed: %v", err)
+	}
+
+	wantW := 40 * p.CellWidth * 2
+	wantH := 12 * p.CellHeight * 2
+	if decoded.Bounds().Dx() != wantW || decoded.Bounds().Dy() != wantH {
+		t.Fatalf("unexpected cropped+scaled PNG dimensions: got %dx%d, want %dx%d",
+			decoded.Bounds().Dx(), decoded.Bounds().Dy(), wantW, wantH)
+	}
+}

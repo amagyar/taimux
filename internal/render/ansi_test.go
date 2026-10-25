@@ -64,3 +64,22 @@ func TestResolveThemePalettes(t *testing.T) {
 		t.Fatalf("expected default dracula theme for unknown name, got %+v", got)
 	}
 }
+
+func TestExtractStyleSpans(t *testing.T) {
+	theme := DraculaTheme()
+	input := "plain text\n" +
+		"  \x1b[1;31mERROR:\x1b[0m failed\n" +
+		"\x1b[7m> Selected Row\x1b[27m"
+
+	spans := ExtractStyleSpans(input, 40, 4, theme)
+	if len(spans) != 2 {
+		t.Fatalf("expected 2 non-default style spans, got %d: %+v", len(spans), spans)
+	}
+
+	if spans[0].Row != 1 || spans[0].StartCol != 2 || spans[0].EndCol != 7 || spans[0].Text != "ERROR:" || !spans[0].Bold || spans[0].FG != "#ff5555" {
+		t.Fatalf("unexpected span[0]: %+v", spans[0])
+	}
+	if spans[1].Row != 2 || spans[1].StartCol != 0 || spans[1].Text != "> Selected Row" || !spans[1].Inverse {
+		t.Fatalf("unexpected span[1]: %+v", spans[1])
+	}
+}

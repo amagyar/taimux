@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/adev/taimux/internal/config"
+	"github.com/adev/taimux/internal/render"
 	"github.com/adev/taimux/internal/tmux"
 )
 
@@ -52,7 +53,7 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 		t.Fatalf("expected 2 JSON-RPC responses (notification ignored), got %d:\n%s", len(lines), out.String())
 	}
 
-	// Verify tools/list contains all 7 tools
+	// Verify tools/list contains all 8 tools
 	for _, wantTool := range []string{
 		"taimux_start",
 		"taimux_list",
@@ -60,6 +61,7 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 		"taimux_exec",
 		"taimux_send",
 		"taimux_mouse",
+		"taimux_wait",
 		"taimux_capture",
 	} {
 		if !strings.Contains(lines[1], wantTool) {
@@ -101,19 +103,19 @@ func TestMCPToolsCallWithScreenshot(t *testing.T) {
 		JSONRPC: "2.0",
 		ID:      json.RawMessage(`2`),
 		Method:  "tools/call",
-		Params:  json.RawMessage(`{"name":"taimux_exec","arguments":{"name":"mcp-ui","command":"echo MCP_EXEC_OK"}}`),
+		Params:  json.RawMessage(`{"name":"taimux_exec","arguments":{"name":"mcp-ui","command":"printf '\\033[1;31mMCP_EXEC_OK\\033[0m\\n'"}}`),
 	})
 	execRes, ok := execResp.Result.(CallToolResult)
 	if !ok || execRes.IsError || !strings.Contains(execRes.Content[0].Text, "MCP_EXEC_OK") {
 		t.Fatalf("unexpected taimux_exec result: %+v", execResp.Result)
 	}
 
-	// 3. Call taimux_capture with screenshot: true and ruler: true
+	// 3. Call taimux_capture with screenshot: true, styles: true, and region: "0,0,40,10"
 	capResp := srv.HandleRequest(ctx, Request{
 		JSONRPC: "2.0",
 		ID:      json.RawMessage(`3`),
 		Method:  "tools/call",
-		Params:  json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"mcp-ui","screenshot":true,"ruler":true}}`),
+		Params:  json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"mcp-ui","styles":true,"screenshot":true,"region":"0,0,40,10"}}`),
 	})
 	capRes, ok := capResp.Result.(CallToolResult)
 	if !ok || capRes.IsError {
@@ -122,8 +124,8 @@ func TestMCPToolsCallWithScreenshot(t *testing.T) {
 	if len(capRes.Content) != 2 {
 		t.Fatalf("expected 2 content blocks (text + image/png), got %d", len(capRes.Content))
 	}
-	if capRes.Content[0].Type != "text" || !strings.Contains(capRes.Content[0].Text, "MCP_EXEC_OK") {
-		t.Fatalf("unexpected text content block: %+v", capRes.Content[0])
+	if capRes.Content[0].Type != "text" || !strings.Contains(capRes.Content[0].Text, "MCP_EXEC_OK") || !strings.Contains(capRes.Content[0].Text, `"styles":`) {
+		t.Fatalf("unexpected text content block (expected styles): %+v", capRes.Content[0])
 	}
 	if capRes.Content[1].Type != "image" || capRes.Content[1].MimeType != "image/png" {
 		t.Fatalf("unexpected image content block: %+v", capRes.Content[1])
@@ -132,8 +134,25 @@ func TestMCPToolsCallWithScreenshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to decode base64 PNG: %v", err)
 	}
-	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
 		t.Fatalf("invalid PNG in MCP image content block: %v", err)
+	}
+	p := render.GetFontPipeline(cfg.Screenshot.Font, cfg.Screenshot.FontSize)
+	if img.Bounds().Dx() != 40*p.CellWidth || img.Bounds().Dy() != 10*p.CellHeight {
+		t.Fatalf("expected cropped 40x10 cell PNG (%dx%d), got %dx%d", 40*p.CellWidth, 10*p.CellHeight, img.Bounds().Dx(), img.Bounds().Dy())
+	}
+
+	// 3b. Call taimux_wait
+	waitResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`35`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_wait","arguments":{"name":"mcp-ui","for_ms":50}}`),
+	})
+	waitRes, ok := waitResp.Result.(CallToolResult)
+	if !ok || waitRes.IsError {
+		t.Fatalf("unexpected taimux_wait result: %+v", waitResp.Result)
 	}
 
 	// 4. Call taimux_kill

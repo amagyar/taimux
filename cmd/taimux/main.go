@@ -63,6 +63,7 @@ func newRootCmd() *cobra.Command {
 		newSendCmd(&opts),
 		newClickCmd(&opts),
 		newScrollCmd(&opts),
+		newWaitCmd(&opts),
 		newCaptureCmd(&opts),
 		newLogCmd(&opts),
 		newReplayCmd(&opts),
@@ -396,9 +397,14 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 		enter      bool
 		settle     time.Duration
 		waitFor    string
+		waitForNew string
 		timeout    time.Duration
+		scrollback int
+		styles     bool
 		screenshot string
 		ruler      bool
+		region     string
+		scale      float64
 		format     string
 	)
 
@@ -425,18 +431,21 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 
 			start := time.Now()
 			res, sendErr := client.Send(cmd.Context(), tmux.SendOptions{
-				Session: session,
-				Keys:    keys,
-				Enter:   enter,
-				Settle:  settle,
-				WaitFor: waitFor,
-				Timeout: timeout,
+				Session:    session,
+				Keys:       keys,
+				Enter:      enter,
+				Settle:     settle,
+				WaitFor:    waitFor,
+				WaitForNew: waitForNew,
+				Timeout:    timeout,
+				Scrollback: scrollback,
+				Styles:     styles,
 			})
 			if res != nil {
 				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "send", strings.Join(keys, " "), nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
-				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && sendErr == nil {
+				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && sendErr == nil {
 					sendErr = err
 				}
 			}
@@ -450,9 +459,14 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&enter, "enter", false, "Append Enter keystroke after sending keys")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
+	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-send state")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
+	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (e.g. 2.0)")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -464,9 +478,14 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 		dragTo     string
 		settle     time.Duration
 		waitFor    string
+		waitForNew string
 		timeout    time.Duration
+		scrollback int
+		styles     bool
 		screenshot string
 		ruler      bool
+		region     string
+		scale      float64
 		format     string
 	)
 
@@ -523,22 +542,25 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 
 			start := time.Now()
 			res, mouseErr := client.Mouse(cmd.Context(), tmux.MouseOptions{
-				Session: session,
-				Action:  action,
-				Button:  tmux.MouseButton(button),
-				Col:     col,
-				Row:     row,
-				ToCol:   toCol,
-				ToRow:   toRow,
-				Settle:  settle,
-				WaitFor: waitFor,
-				Timeout: timeout,
+				Session:    session,
+				Action:     action,
+				Button:     tmux.MouseButton(button),
+				Col:        col,
+				Row:        row,
+				ToCol:      toCol,
+				ToRow:      toRow,
+				Settle:     settle,
+				WaitFor:    waitFor,
+				WaitForNew: waitForNew,
+				Timeout:    timeout,
+				Scrollback: scrollback,
+				Styles:     styles,
 			})
 			if res != nil {
 				maybeRecordAction(cmd.Context(), client, cfg, wd, session, string(action), fmt.Sprintf("%s (%d,%d)", action, col, row), nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
-				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && mouseErr == nil {
+				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && mouseErr == nil {
 					mouseErr = err
 				}
 			}
@@ -554,9 +576,14 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&dragTo, "drag-to", "", "Drag to destination coordinates formatted as <col>,<row>")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
+	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-click state")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
+	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -566,9 +593,14 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 		lines      int
 		settle     time.Duration
 		waitFor    string
+		waitForNew string
 		timeout    time.Duration
+		scrollback int
+		styles     bool
 		screenshot string
 		ruler      bool
+		region     string
+		scale      float64
 		format     string
 	)
 
@@ -611,13 +643,16 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 				ScrollLines:     lines,
 				Settle:          settle,
 				WaitFor:         waitFor,
+				WaitForNew:      waitForNew,
 				Timeout:         timeout,
+				Scrollback:      scrollback,
+				Styles:          styles,
 			})
 			if res != nil {
 				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "scroll", fmt.Sprintf("scroll %s (%d,%d) x%d", dir, col, row, lines), nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
-				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && scrollErr == nil {
+				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && scrollErr == nil {
 					scrollErr = err
 				}
 			}
@@ -631,9 +666,95 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().IntVar(&lines, "lines", 3, "Number of scroll wheel ticks to send")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
+	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-scroll state")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
+	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor")
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
+}
+
+func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		waitDur    time.Duration
+		settle     time.Duration
+		waitFor    string
+		waitForNew string
+		timeout    time.Duration
+		scrollback int
+		styles     bool
+		screenshot string
+		ruler      bool
+		region     string
+		scale      float64
+		format     string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "wait <name>",
+		Short: "Pause or wait for terminal settle / regex conditions on a session",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			session := args[0]
+
+			var overrides config.Overrides
+			if cmd.Flags().Changed("ruler") {
+				overrides.Ruler = &ruler
+			}
+			cfg, wd, err := loadConfig(rootOpts, overrides)
+			if err != nil {
+				return err
+			}
+			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
+			if err != nil {
+				return err
+			}
+
+			start := time.Now()
+			res, waitErr := client.Wait(cmd.Context(), tmux.WaitOptions{
+				Session:    session,
+				For:        waitDur,
+				Settle:     settle,
+				WaitFor:    waitFor,
+				WaitForNew: waitForNew,
+				Timeout:    timeout,
+				Scrollback: scrollback,
+				Styles:     styles,
+			})
+			if res != nil {
+				summary := fmt.Sprintf("wait %s", session)
+				if waitDur > 0 {
+					summary = fmt.Sprintf("wait %s (--for %s)", session, waitDur)
+				}
+				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "wait", summary, nil, time.Since(start).Milliseconds(), res)
+			}
+			if res != nil && screenshot != "" {
+				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && waitErr == nil {
+					waitErr = err
+				}
+			}
+			if err := outputCaptureResult(cmd, res, format); err != nil && waitErr == nil {
+				waitErr = err
+			}
+			return waitErr
+		},
+	}
+
+	cmd.Flags().DurationVar(&waitDur, "for", 0, "Fixed duration to pause before checking conditions (e.g. 2s)")
+	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration")
+	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
+	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
+	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
+	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
+	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -642,9 +763,14 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		settle     time.Duration
 		waitFor    string
+		waitForNew string
 		timeout    time.Duration
+		scrollback int
+		styles     bool
 		screenshot string
 		ruler      bool
+		region     string
+		scale      float64
 		format     string
 	)
 
@@ -671,16 +797,19 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 			start := time.Now()
 			res, capErr := client.Capture(cmd.Context(), tmux.CaptureOptions{
 				Session:     session,
-				IncludeANSI: screenshot != "",
+				IncludeANSI: screenshot != "" || styles,
 				Settle:      settle,
 				WaitFor:     waitFor,
+				WaitForNew:  waitForNew,
 				Timeout:     timeout,
+				Scrollback:  scrollback,
+				Styles:      styles,
 			})
 			if res != nil {
 				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "capture", "capture "+session, nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
-				if err := maybeRenderScreenshot(cfg, res, screenshot); err != nil && capErr == nil {
+				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && capErr == nil {
 					capErr = err
 				}
 			}
@@ -693,16 +822,21 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
+	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
+	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (e.g. 2.0)")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
 
 var screenshotHook func(cfg config.Config, res *tmux.CaptureResult, targetPath string) (string, error)
 
-func maybeRenderScreenshot(cfg config.Config, res *tmux.CaptureResult, screenshotArg string) error {
+func maybeRenderScreenshot(cfg config.Config, res *tmux.CaptureResult, screenshotArg string, regionSpec string, scale float64) error {
 	if screenshotHook != nil {
 		outPath, err := screenshotHook(cfg, res, screenshotArg)
 		if err != nil {
@@ -711,11 +845,15 @@ func maybeRenderScreenshot(cfg config.Config, res *tmux.CaptureResult, screensho
 		res.ScreenshotPath = outPath
 		return nil
 	}
+	reg, err := render.ParseCropRegion(regionSpec)
+	if err != nil {
+		return err
+	}
 	ansiText := res.ANSI
 	if ansiText == "" {
 		ansiText = res.Text
 	}
-	outPath, _, err := render.SaveScreenshot(render.RasterOptions{
+	rasterOpts := render.RasterOptions{
 		Session:       res.Session,
 		ANSI:          ansiText,
 		Cols:          res.Cols,
@@ -725,11 +863,17 @@ func maybeRenderScreenshot(cfg config.Config, res *tmux.CaptureResult, screensho
 		CursorVisible: res.CursorVisible,
 		ShowCursor:    cfg.Screenshot.ShowCursor,
 		Ruler:         cfg.Screenshot.Ruler,
+		Region:        reg,
+		Scale:         scale,
 		Font:          cfg.Screenshot.Font,
 		FontSize:      cfg.Screenshot.FontSize,
 		Theme:         cfg.Screenshot.Theme,
 		OutputDir:     cfg.Screenshot.OutputDir,
-	}, screenshotArg)
+	}
+	img := render.Rasterize(rasterOpts)
+	res.ScreenshotWidth = img.Bounds().Dx()
+	res.ScreenshotHeight = img.Bounds().Dy()
+	outPath, _, err := render.SaveScreenshot(rasterOpts, screenshotArg)
 	if err != nil {
 		return err
 	}
@@ -746,8 +890,24 @@ func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format str
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
 	}
-	_, err := fmt.Fprintln(cmd.OutOrStdout(), res.Text)
-	return err
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), res.Text); err != nil {
+		return err
+	}
+	if len(res.Styles) > 0 {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "[styles]")
+		for _, s := range res.Styles {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  row=%d col=%d..%d fg=%s bg=%s bold=%v inv=%v ul=%v %q\n",
+				s.Row, s.StartCol, s.EndCol, s.FG, s.BG, s.Bold, s.Inverse, s.Underline, s.Text)
+		}
+	}
+	if res.ScreenshotPath != "" {
+		if res.ScreenshotWidth > 0 && res.ScreenshotHeight > 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[screenshot: %s (%dx%d)]\n", res.ScreenshotPath, res.ScreenshotWidth, res.ScreenshotHeight)
+		} else {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[screenshot: %s]\n", res.ScreenshotPath)
+		}
+	}
+	return nil
 }
 
 // DoctorReport holds diagnostic results for `taimux doctor`.

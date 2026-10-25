@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"image/color"
 	"strconv"
 	"strings"
@@ -149,6 +150,8 @@ func (c Cell) EffectiveColors() (color.RGBA, color.RGBA) {
 type CellGrid struct {
 	Cols          int
 	Rows          int
+	OffsetCol     int
+	OffsetRow     int
 	Cells         [][]Cell
 	CursorX       int
 	CursorY       int
@@ -433,4 +436,98 @@ func clampByte(v int) uint8 {
 		return 255
 	}
 	return uint8(v)
+}
+
+// StyleSpan represents a contiguous horizontal run of cells on a single row
+// that share non-default foreground, background, or text style attributes.
+type StyleSpan struct {
+	Row       int    `json:"row"`
+	StartCol  int    `json:"start_col"`
+	EndCol    int    `json:"end_col"`
+	Text      string `json:"text"`
+	FG        string `json:"fg,omitempty"`
+	BG        string `json:"bg,omitempty"`
+	Bold      bool   `json:"bold,omitempty"`
+	Dim       bool   `json:"dim,omitempty"`
+	Italic    bool   `json:"italic,omitempty"`
+	Underline bool   `json:"underline,omitempty"`
+	Inverse   bool   `json:"inverse,omitempty"`
+}
+
+// ExtractStyleSpans parses ANSI terminal output into a CellGrid and returns compact horizontal
+// spans for all cells that have non-default colors or text attributes.
+func ExtractStyleSpans(input string, cols, rows int, theme Theme) []StyleSpan {
+	lines := strings.Split(input, "\n")
+	if len(lines) > rows {
+		rows = len(lines)
+	}
+	grid := ParseANSI(input, cols, rows, theme)
+	var spans []StyleSpan
+
+	for r := 0; r < grid.Rows; r++ {
+		rowCells := grid.Cells[r]
+		c := 0
+		for c < grid.Cols {
+			cell := rowCells[c]
+			if !hasNonDefaultStyle(cell, theme) {
+				c++
+				continue
+			}
+			startCol := c
+			var sb strings.Builder
+			for c < grid.Cols && sameStyle(rowCells[c], cell) {
+				sb.WriteRune(rowCells[c].Rune)
+				c++
+			}
+			endCol := c - 1
+			text := sb.String()
+			if cell.BG == theme.DefaultBG && !cell.Inverse {
+				trimmed := strings.TrimRight(text, " ")
+				if trimmed == "" {
+					continue
+				}
+				endCol = startCol + utf8.RuneCountInString(trimmed) - 1
+				text = trimmed
+			}
+			span := StyleSpan{
+				Row:       r,
+				StartCol:  startCol,
+				EndCol:    endCol,
+				Text:      text,
+				Bold:      cell.Bold,
+				Dim:       cell.Dim,
+				Italic:    cell.Italic,
+				Underline: cell.Underline,
+				Inverse:   cell.Inverse,
+			}
+			if cell.FG != theme.DefaultFG {
+				span.FG = formatHexColor(cell.FG)
+			}
+			if cell.BG != theme.DefaultBG {
+				span.BG = formatHexColor(cell.BG)
+			}
+			spans = append(spans, span)
+		}
+	}
+	return spans
+}
+
+func hasNonDefaultStyle(c Cell, theme Theme) bool {
+	return c.FG != theme.DefaultFG ||
+		c.BG != theme.DefaultBG ||
+		c.Bold || c.Dim || c.Italic || c.Underline || c.Inverse
+}
+
+func sameStyle(a, b Cell) bool {
+	return a.FG == b.FG &&
+		a.BG == b.BG &&
+		a.Bold == b.Bold &&
+		a.Dim == b.Dim &&
+		a.Italic == b.Italic &&
+		a.Underline == b.Underline &&
+		a.Inverse == b.Inverse
+}
+
+func formatHexColor(c color.RGBA) string {
+	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 }

@@ -46,7 +46,7 @@ taimux kill dev
 taimux kill --all
 ```
 
-## Agent Interaction Commands (`exec`, `send`, `click`, `scroll`, `capture`)
+## Agent Interaction Commands (`exec`, `send`, `click`, `scroll`, `wait`, `capture`)
 
 ```bash
 # Execute a synchronous command in the stateful shell (preserves env vars & cwd, returns exact exit code)
@@ -56,6 +56,7 @@ taimux exec dev "echo \$FOO" --format json
 # Send interactive keystrokes to a TUI or REPL and wait for the screen to settle or match a pattern
 taimux send dev "Down" "Down" "Enter" --settle 250ms
 taimux send dev "2 + 2" --enter --wait-for "^>>> " --timeout 5s
+taimux send dev "next question" --enter --wait-for-new "And now\\?" --timeout 10s
 
 # Click, double-click, or drag at 0-based (col, row) coordinates shown by --ruler (SGR 1006 mouse events)
 taimux click dev 24 8 --settle 200ms
@@ -65,10 +66,14 @@ taimux click dev 10 5 --drag-to 30,5 --settle 200ms
 # Scroll the mouse wheel up or down at 0-based (col, row) coordinates
 taimux scroll dev 15 10 down --lines 3 --settle 150ms
 
-# Capture the current visible viewport state (plain text or structured JSON with cursor coordinates)
+# Pause intentionally or wait for terminal settle / regex conditions
+taimux wait dev --for 2s --settle 250ms
+
+# Capture the current visible viewport state (plain text or structured JSON with cursor coordinates, scrollback, styles, and region/scaled screenshots)
 taimux capture dev
-taimux capture dev --format json
+taimux capture dev --scrollback 100 --styles --format json
 taimux capture dev --screenshot /tmp/dev.png --ruler
+taimux capture dev --screenshot /tmp/dialog.png --region 10,5,40,12 --scale 2
 ```
 
 ## Opt-In Flight Recorder (`--record`, `log`, `replay`)
@@ -108,9 +113,10 @@ taimux replay dev --html /tmp/dev-replay.html
 | `taimux_list` | *(none)* | *(none)* | Lists active sessions on the isolated `taimux` socket. |
 | `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions. |
 | `taimux_exec` | `name`, `command` | `timeout_ms`, `kill_on_timeout` | Runs a shell command synchronously and returns isolated output + exit code. |
-| `taimux_send` | `name`, `keys` | `enter`, `settle_ms`, `wait_for`, `timeout_ms`, `screenshot`, `ruler` | Injects TUI/REPL keystrokes, waits for settle/regex, and optionally returns an `image/png` block. |
-| `taimux_mouse` | `name`, `col`, `row` | `action`, `button`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `timeout_ms`, `screenshot`, `ruler` | Dispatches SGR 1006 coordinate mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
-| `taimux_capture` | `name` | `settle_ms`, `wait_for`, `timeout_ms`, `screenshot`, `ruler` | Returns viewport JSON metadata + optional base64 `image/png` content block. |
+| `taimux_send` | `name`, `keys` | `enter`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Injects TUI/REPL keystrokes, waits for settle/regex, and optionally returns an `image/png` block. |
+| `taimux_mouse` | `name`, `col`, `row` | `action`, `button`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Dispatches SGR 1006 coordinate mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
+| `taimux_wait` | `name` | `for_ms`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Pauses for `for_ms` and/or waits for terminal settle or regex conditions. |
+| `taimux_capture` | `name` | `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Returns viewport JSON metadata (plus optional scrollback & style spans) + optional base64 `image/png` content block. |
 
 ## Configuration (`.taimux.yaml` / `~/.config/taimux/config.yaml`)
 
