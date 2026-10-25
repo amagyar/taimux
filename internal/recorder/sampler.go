@@ -50,6 +50,7 @@ func RunSampler(ctx context.Context, opts SamplerOptions) error {
 		}
 
 		if opts.Client == nil || !opts.Client.HasSession(ctx, opts.Session) {
+			recordSessionExitIfNeeded(opts.Recorder, opts.Screenshot)
 			return false, nil
 		}
 		snap, err := opts.Client.Capture(ctx, tmux.CaptureOptions{
@@ -58,6 +59,7 @@ func RunSampler(ctx context.Context, opts SamplerOptions) error {
 		})
 		if err != nil {
 			if !opts.Client.HasSession(ctx, opts.Session) {
+				recordSessionExitIfNeeded(opts.Recorder, opts.Screenshot)
 				return false, nil
 			}
 			return true, nil
@@ -83,6 +85,20 @@ func RunSampler(ctx context.Context, opts SamplerOptions) error {
 			}
 		}
 	}
+}
+
+func recordSessionExitIfNeeded(rec *Recorder, shotCfg config.ScreenshotConfig) {
+	if rec == nil {
+		return
+	}
+	events, err := rec.ReadEvents()
+	if err == nil && len(events) > 0 {
+		lastType := events[len(events)-1].Type
+		if lastType == "kill" || lastType == "session_exit" {
+			return
+		}
+	}
+	_, _ = rec.RecordSnapshot("session_exit", "session ended", nil, 0, nil, shotCfg)
 }
 
 // SpawnBackgroundSampler launches a detached `taimux __record-daemon` child process

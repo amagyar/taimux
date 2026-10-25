@@ -50,9 +50,26 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, error
 	startMarker := fmt.Sprintf("__TAIMUX_%s_START__", id)
 	endPrefix := fmt.Sprintf("__TAIMUX_%s_END:", id)
 
+	innerPath := filepath.Join(os.TempDir(), fmt.Sprintf("taimux-inner-%s.sh", id))
+	if err := os.WriteFile(innerPath, []byte(opts.Command+"\n"), 0o600); err != nil {
+		return nil, fmt.Errorf("write temporary inner command script: %w", err)
+	}
+	defer os.Remove(innerPath)
+
+	displayCmd := strings.ReplaceAll(strings.TrimSpace(opts.Command), "\n", "; ")
+	displayCmd = strings.ReplaceAll(displayCmd, "'", "'\\''")
+
 	scriptPath := filepath.Join(os.TempDir(), fmt.Sprintf("taimux-cmd-%s.sh", id))
-	scriptContent := opts.Command + "\n"
-	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0o600); err != nil {
+	wrapperContent := fmt.Sprintf(
+		"HISTFILE=/dev/null; SAVEHIST=0; HISTFILESIZE=0\n"+
+			"printf '\\033[1A\\r\\033[2K$ %%s\\n__TAIMUX_%%s_START__\\n' '%s' '%s'\n"+
+			". '%s'\n"+
+			"__taimux_ec=$?\n"+
+			"printf '\\n__TAIMUX_%%s_END:%%d__\\n' '%s' \"$__taimux_ec\"\n"+
+			"'%s' -L '%s' wait-for -U '%s'\n",
+		displayCmd, id, innerPath, id, c.Binary, c.Socket, channel,
+	)
+	if err := os.WriteFile(scriptPath, []byte(wrapperContent), 0o600); err != nil {
 		return nil, fmt.Errorf("write temporary command script: %w", err)
 	}
 	defer os.Remove(scriptPath)
@@ -66,18 +83,14 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, error
 		_, _, _ = c.run(context.Background(), false, "wait-for", "-U", channel)
 	}()
 
-	// 2. Construct the shell wrapper line.
-	// Using printf with '%s' prevents the echoed command line from matching startMarker or endPrefix.
-	shellLine := fmt.Sprintf(
-		"printf '__TAIMUX_%%s_START__\\n' '%s'; . '%s'; __taimux_ec=$?; printf '\\n__TAIMUX_%%s_END:%%d__\\n' '%s' \"$__taimux_ec\"; '%s' -L '%s' wait-for -U '%s'",
-		id, scriptPath, id, c.Binary, c.Socket, channel,
-	)
+	// 2. Source the wrapper script with a leading space so shell history ignores the invocation,
+	// while keeping all boilerplate inside the script instead of cluttering the terminal prompt.
+	shellLine := fmt.Sprintf(" . '%s'", scriptPath)
 
-	targetPane := "=" + session + ":"
-	if _, stderr, err := c.run(ctx, false, "send-keys", "-t", targetPane, "-l", shellLine); err != nil {
+	if stderr, err := c.sendKeys(ctx, session, "-l", shellLine); err != nil {
 		return nil, fmt.Errorf("tmux send-keys failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
-	if _, stderr, err := c.run(ctx, false, "send-keys", "-t", targetPane, "Enter"); err != nil {
+	if stderr, err := c.sendKeys(ctx, session, "Enter"); err != nil {
 		return nil, fmt.Errorf("tmux send-keys Enter failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 
@@ -92,7 +105,7 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, error
 	_, _, waitErr := c.run(waitCtx, false, "wait-for", "-L", channel)
 	if waitErr != nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 		if opts.KillOnTimeout {
-			_, _, _ = c.run(context.Background(), false, "send-keys", "-t", targetPane, "C-c")
+			_, _ = c.sendKeys(context.Background(), session, "C-c")
 			time.Sleep(50 * time.Millisecond)
 		}
 		raw, _ := c.captureScrollback(context.Background(), session)

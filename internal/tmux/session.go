@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,22 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 		"-s", name,
 		"-x", strconv.Itoa(cols),
 		"-y", strconv.Itoa(rows),
+		"-e", "HISTFILE=/dev/null",
+		"-e", "SAVEHIST=0",
+		"-e", "HISTFILESIZE=0",
+		"-e", "HISTCONTROL=ignorespace:ignoreboth",
+	}
+	if len(cmdToRun) > 0 && filepath.Base(cmdToRun[0]) == "zsh" {
+		if zdotdir, err := ensureZshNoHistoryShim(); err == nil {
+			origZdotdir := os.Getenv("ZDOTDIR")
+			if origZdotdir == "" {
+				origZdotdir = os.Getenv("HOME")
+			}
+			args = append(args,
+				"-e", "TAIMUX_ORIG_ZDOTDIR="+origZdotdir,
+				"-e", "ZDOTDIR="+zdotdir,
+			)
+		}
 	}
 	if opts.WorkDir != "" {
 		args = append(args, "-c", opts.WorkDir)
@@ -107,6 +124,13 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 	if _, stderr, err := c.run(ctx, false, "set-option", "-t", name, "history-limit", "50000"); err != nil {
 		_ = c.Kill(ctx, name)
 		return nil, fmt.Errorf("tmux set history-limit failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+
+	// Attach a hidden writable control-mode client (-C -f ignore-size) owned by taimux so
+	// send-keys continues to work even when a human attaches in read-only watch mode (-r).
+	if _, err := c.ensureWritableClient(ctx, name); err != nil {
+		_ = c.Kill(ctx, name)
+		return nil, fmt.Errorf("tmux attach control client failed: %w", err)
 	}
 
 	sessions, err := c.List(ctx)
@@ -170,10 +194,64 @@ func (c *Client) Kill(ctx context.Context, name string) error {
 	if name == "" {
 		return fmt.Errorf("session name cannot be empty")
 	}
+	if !c.HasSession(ctx, name) {
+		return fmt.Errorf("no session named %q", name)
+	}
 	if _, stderr, err := c.run(ctx, false, "kill-session", "-t", "="+name); err != nil {
+		if isNoServerError(stderr) {
+			return fmt.Errorf("no session named %q", name)
+		}
 		return fmt.Errorf("failed to kill session %q: %w (%s)", name, err, strings.TrimSpace(stderr))
 	}
 	return nil
+}
+
+// ensureZshNoHistoryShim creates a lightweight ZDOTDIR shim that sources the user's real
+// zsh startup files (preserving PATH, aliases, and tools) and then disables history file
+// persistence so taimux sessions never pollute ~/.zsh_history.
+func ensureZshNoHistoryShim() (string, error) {
+	dir := filepath.Join(os.TempDir(), "taimux-zdotdir")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	files := map[string]string{
+		".zshenv": `if [ -n "$TAIMUX_ORIG_ZDOTDIR" ] && [ -f "$TAIMUX_ORIG_ZDOTDIR/.zshenv" ]; then
+  ZDOTDIR="$TAIMUX_ORIG_ZDOTDIR" . "$TAIMUX_ORIG_ZDOTDIR/.zshenv"
+elif [ -f "$HOME/.zshenv" ]; then
+  . "$HOME/.zshenv"
+fi
+`,
+		".zprofile": `if [ -n "$TAIMUX_ORIG_ZDOTDIR" ] && [ -f "$TAIMUX_ORIG_ZDOTDIR/.zprofile" ]; then
+  ZDOTDIR="$TAIMUX_ORIG_ZDOTDIR" . "$TAIMUX_ORIG_ZDOTDIR/.zprofile"
+elif [ -f "$HOME/.zprofile" ]; then
+  . "$HOME/.zprofile"
+fi
+`,
+		".zshrc": `if [ -n "$TAIMUX_ORIG_ZDOTDIR" ] && [ -f "$TAIMUX_ORIG_ZDOTDIR/.zshrc" ]; then
+  ZDOTDIR="$TAIMUX_ORIG_ZDOTDIR" . "$TAIMUX_ORIG_ZDOTDIR/.zshrc"
+elif [ -f "$HOME/.zshrc" ]; then
+  . "$HOME/.zshrc"
+fi
+HISTFILE=/dev/null
+SAVEHIST=0
+fc -p /dev/null 1000 0 2>/dev/null || true
+setopt HIST_IGNORE_SPACE NO_SHARE_HISTORY NO_INC_APPEND_HISTORY NO_INC_APPEND_HISTORY_TIME 2>/dev/null || true
+`,
+		".zlogin": `if [ -n "$TAIMUX_ORIG_ZDOTDIR" ] && [ -f "$TAIMUX_ORIG_ZDOTDIR/.zlogin" ]; then
+  ZDOTDIR="$TAIMUX_ORIG_ZDOTDIR" . "$TAIMUX_ORIG_ZDOTDIR/.zlogin"
+elif [ -f "$HOME/.zlogin" ]; then
+  . "$HOME/.zlogin"
+fi
+HISTFILE=/dev/null
+SAVEHIST=0
+`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 // KillAll terminates the entire isolated tmux server and all its sessions.

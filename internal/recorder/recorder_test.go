@@ -222,4 +222,15 @@ func TestRunSamplerDifferentialAndTimingAccuracy(t *testing.T) {
 			t.Errorf("expected generated HTML replay to contain %q", want)
 		}
 	}
+
+	// Verify recordSessionExitIfNeeded appends a session_exit event once when a session disappears without a kill event
+	recordSessionExitIfNeeded(rec, config.Default().Screenshot)
+	recordSessionExitIfNeeded(rec, config.Default().Screenshot)
+	eventsAfterExit, err := rec.ReadEvents()
+	if err != nil {
+		t.Fatalf("ReadEvents after exit failed: %v", err)
+	}
+	if len(eventsAfterExit) != 4 || eventsAfterExit[3].Type != "session_exit" {
+		t.Fatalf("expected 1 session_exit event appended (total 4), got %d: %+v", len(eventsAfterExit), eventsAfterExit)
+	}
 }

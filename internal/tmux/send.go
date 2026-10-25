@@ -57,15 +57,13 @@ func (c *Client) Send(ctx context.Context, opts SendOptions) (*CaptureResult, er
 		return nil, fmt.Errorf("session %q does not exist", session)
 	}
 
-	targetPane := "=" + session + ":"
 	if len(opts.Keys) > 0 {
-		args := append([]string{"send-keys", "-t", targetPane}, opts.Keys...)
-		if _, stderr, err := c.run(ctx, false, args...); err != nil {
+		if stderr, err := c.sendKeys(ctx, session, opts.Keys...); err != nil {
 			return nil, fmt.Errorf("tmux send-keys failed: %w (%s)", err, strings.TrimSpace(stderr))
 		}
 	}
 	if opts.Enter {
-		if _, stderr, err := c.run(ctx, false, "send-keys", "-t", targetPane, "Enter"); err != nil {
+		if stderr, err := c.sendKeys(ctx, session, "Enter"); err != nil {
 			return nil, fmt.Errorf("tmux send-keys Enter failed: %w (%s)", err, strings.TrimSpace(stderr))
 		}
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -110,5 +112,67 @@ func TestExecStatefulShellExitCodeAndTimeout(t *testing.T) {
 	}
 	if res4 == nil || !res4.TimedOut || !strings.Contains(res4.Output, "before_sleep") {
 		t.Fatalf("expected partial output containing 'before_sleep' on timeout, got %+v", res4)
+	}
+}
+
+func TestExecDoesNotPolluteShellHistoryAndCleansPromptEcho(t *testing.T) {
+	requireUnixSocket(t)
+	socket := fmt.Sprintf("taimux-hist-%d", time.Now().UnixNano())
+	client, err := NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(context.Background())
+	})
+
+	histFile := filepath.Join(t.TempDir(), "zsh_history")
+	initialHist := ": 1700000000:0;echo initial_user_command\n"
+	if err := os.WriteFile(histFile, []byte(initialHist), 0o600); err != nil {
+		t.Fatalf("WriteFile histFile: %v", err)
+	}
+	t.Setenv("HISTFILE", histFile)
+
+	shell := "/bin/sh"
+	if _, err := os.Stat("/bin/zsh"); err == nil {
+		shell = "/bin/zsh"
+	}
+
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "hist-test",
+		Cols:    120,
+		Rows:    36,
+		Command: []string{shell},
+	}); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	res, err := client.Exec(ctx, ExecOptions{
+		Session: "hist-test",
+		Command: "echo NO_HISTORY_POLLUTION_OK",
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+	if strings.TrimSpace(res.Output) != "NO_HISTORY_POLLUTION_OK" {
+		t.Fatalf("unexpected Exec output: %q", res.Output)
+	}
+
+	afterHist, err := os.ReadFile(histFile)
+	if err != nil {
+		t.Fatalf("ReadFile histFile: %v", err)
+	}
+	if string(afterHist) != initialHist {
+		t.Fatalf("expected parent $HISTFILE to remain unchanged, got:\n%s", string(afterHist))
+	}
+
+	snap, err := client.Capture(ctx, CaptureOptions{Session: "hist-test"})
+	if err != nil {
+		t.Fatalf("Capture failed: %v", err)
+	}
+	if strings.Contains(snap.Text, "wait-for -U") || strings.Contains(snap.Text, "__taimux_ec") {
+		t.Fatalf("expected terminal viewport not to contain raw wrapper boilerplate, got:\n%s", snap.Text)
 	}
 }

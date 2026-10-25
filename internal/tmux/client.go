@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Client manages interactions with an isolated tmux server socket.
@@ -115,4 +116,93 @@ func isNoServerError(stderr string) bool {
 		strings.Contains(s, "no such file or directory") ||
 		strings.Contains(s, "no current client") ||
 		strings.Contains(s, "can't find session")
+}
+
+// findWritableClient inspects clients attached to session and returns a writable client_name (if any),
+// preferring a control-mode client.
+func (c *Client) findWritableClient(ctx context.Context, session string) (string, error) {
+	out, stderr, err := c.run(ctx, false, "list-clients", "-t", "="+session, "-F", "#{client_name}\t#{client_readonly}\t#{client_control_mode}")
+	if err != nil {
+		return "", fmt.Errorf("tmux list-clients failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	var writableControl, fallbackWritable string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(parts[0])
+		readonly := strings.TrimSpace(parts[1]) == "1"
+		control := len(parts) >= 3 && strings.TrimSpace(parts[2]) == "1"
+		if readonly {
+			continue
+		}
+		if control && writableControl == "" {
+			writableControl = name
+		} else if fallbackWritable == "" {
+			fallbackWritable = name
+		}
+	}
+	if writableControl != "" {
+		return writableControl, nil
+	}
+	return fallbackWritable, nil
+}
+
+// ensureWritableClient guarantees that a hidden writable control-mode client (-C -f ignore-size)
+// is attached to the session and returns its client name. The control client holds the write end
+// of its own stdin pipe on fd 2 so it stays open across CLI invocations and exits automatically
+// when the session is destroyed.
+func (c *Client) ensureWritableClient(ctx context.Context, session string) (string, error) {
+	if writable, err := c.findWritableClient(ctx, session); err == nil && writable != "" {
+		return writable, nil
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		return "", fmt.Errorf("create control client pipe: %w", err)
+	}
+	ctrlArgs := append(c.baseArgs(false), "-C", "attach-session", "-t", "="+session, "-f", "ignore-size")
+	cmd := exec.Command(c.Binary, ctrlArgs...)
+	cmd.Env = cleanTmuxEnv(os.Environ())
+	cmd.Stdin = r
+	cmd.Stderr = w
+	if err := cmd.Start(); err != nil {
+		_ = r.Close()
+		_ = w.Close()
+		return "", fmt.Errorf("start control client: %w", err)
+	}
+	_ = r.Close()
+	_ = w.Close()
+	go func() {
+		_ = cmd.Wait()
+	}()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if writable, err := c.findWritableClient(ctx, session); err == nil && writable != "" {
+			return writable, nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return "", fmt.Errorf("timed out waiting for control client to attach to session %q", session)
+}
+
+// sendKeys dispatches `tmux send-keys` to the target session's active pane, explicitly
+// passing a writable client (-c) so attached read-only watch clients never cause tmux
+// to reject the command with "client is read-only".
+func (c *Client) sendKeys(ctx context.Context, session string, keyArgs ...string) (string, error) {
+	targetPane := "=" + session + ":"
+	writableClient, _ := c.ensureWritableClient(ctx, session)
+	args := []string{"send-keys"}
+	if writableClient != "" {
+		args = append(args, "-c", writableClient)
+	}
+	args = append(args, "-t", targetPane)
+	args = append(args, keyArgs...)
+	_, stderr, err := c.run(ctx, false, args...)
+	return stderr, err
 }

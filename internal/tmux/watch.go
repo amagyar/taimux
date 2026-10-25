@@ -36,11 +36,12 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 	if name == "" {
 		return fmt.Errorf("session name cannot be empty")
 	}
-	target := "=" + name
 
 	hudLeft := "#{?client_readonly,#[bg=colour196]#[fg=colour255]#[bold] TAIMUX WATCH #[default] #[fg=colour51]#{session_name}#[default] ,#[bg=colour28]#[fg=colour255]#[bold] TAIMUX INTERACTIVE #[default] #[fg=colour51]#{session_name}#[default] }"
 	hudRight := "#{?client_readonly, #[fg=colour226][C-b d] Detach#[default] | #[fg=colour196]#[bold][C-k] EMERGENCY KILL , #[fg=colour226][C-b d] Detach#[default] }"
-	killCmd := fmt.Sprintf("'%s' -L '%s' kill-session -t '%s'", c.Binary, c.Socket, target)
+	// Use #{session_name} so C-k always kills the session of whichever watch client pressed Ctrl+K,
+	// even when multiple sessions are being watched simultaneously.
+	killCmd := fmt.Sprintf("'%s' -L '%s' kill-session -t '=#{session_name}'", c.Binary, c.Socket)
 
 	cmds := [][]string{
 		{"set-option", "-t", name, "status", "on"},
@@ -50,7 +51,7 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 		{"set-option", "-t", name, "status-left", hudLeft},
 		{"set-option", "-t", name, "status-right", hudRight},
 		// In tmux read-only mode (-r), only `detach-client` and `switch-client` bindings are permitted.
-		// Using `detach-client -E` allows a read-only watch client to immediately detach and kill the session.
+		// Using `detach-client -E` allows a read-only watch client to immediately detach and kill its session.
 		{"bind-key", "-T", "root", "C-k", "detach-client", "-E", killCmd},
 	}
 
@@ -62,11 +63,29 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 	return nil
 }
 
+// hasReadOnlyWatchers returns true if any read-only human watch client is still attached on the server.
+func (c *Client) hasReadOnlyWatchers(ctx context.Context) bool {
+	out, _, err := c.run(ctx, false, "list-clients", "-F", "#{client_readonly}\t#{client_control_mode}")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		parts := strings.Split(strings.TrimSpace(line), "\t")
+		if len(parts) >= 2 && parts[0] == "1" && parts[1] == "0" {
+			return true
+		}
+	}
+	return false
+}
+
 // CleanupWatchMode unbinds the emergency Ctrl+K kill switch from the root keytable
-// and hides the watch status HUD when a watch client detaches without killing the session.
+// (when no other read-only watch clients remain attached) and hides the watch status HUD
+// when a watch client detaches without killing the session.
 func (c *Client) CleanupWatchMode(ctx context.Context, name string) error {
 	name = strings.TrimSpace(name)
-	_, _, _ = c.run(ctx, false, "unbind-key", "-T", "root", "C-k")
+	if !c.hasReadOnlyWatchers(ctx) {
+		_, _, _ = c.run(ctx, false, "unbind-key", "-T", "root", "C-k")
+	}
 	if name != "" && c.HasSession(ctx, name) {
 		if _, stderr, err := c.run(ctx, false, "set-option", "-t", name, "status", "off"); err != nil {
 			return fmt.Errorf("cleanup watch mode status: %w (%s)", err, strings.TrimSpace(stderr))
@@ -113,14 +132,17 @@ func (c *Client) Attach(ctx context.Context, opts AttachOptions) error {
 
 	err := cmd.Run()
 	if opts.Watch {
-		if !c.HasSession(ctx, name) {
-			_, _, _ = c.run(context.Background(), false, "unbind-key", "-T", "root", "C-k")
+		bgCtx := context.Background()
+		if !c.HasSession(bgCtx, name) {
+			if !c.hasReadOnlyWatchers(bgCtx) {
+				_, _, _ = c.run(bgCtx, false, "unbind-key", "-T", "root", "C-k")
+			}
 			if opts.Stderr != nil {
 				_, _ = fmt.Fprintf(opts.Stderr, "Session %q was terminated.\n", name)
 			}
 			return nil
 		}
-		_ = c.CleanupWatchMode(context.Background(), name)
+		_ = c.CleanupWatchMode(bgCtx, name)
 	}
 	return err
 }

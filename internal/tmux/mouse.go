@@ -192,7 +192,7 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 		if i > 0 && (opts.Action == MouseActionDoubleClick || opts.Action == MouseActionDrag) {
 			time.Sleep(25 * time.Millisecond)
 		}
-		if _, stderr, err := c.run(ctx, false, "send-keys", "-t", targetPane, "-l", seq); err != nil {
+		if stderr, err := c.sendKeys(ctx, session, "-l", seq); err != nil {
 			return nil, fmt.Errorf("tmux send-keys mouse sequence failed: %w (%s)", err, strings.TrimSpace(stderr))
 		}
 	}
