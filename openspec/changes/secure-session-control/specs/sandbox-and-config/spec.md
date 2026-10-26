@@ -1,0 +1,30 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: Automatic policy-driven session sandboxing
+The system SHALL enforce the configured session filesystem and network policy on pane processes and all processes launched through tmux server commands. A session SHALL NOT gain less restricted execution through a tmux control endpoint. Enabled sandboxing SHALL fail closed if the selected driver cannot enforce this boundary.
+
+#### Scenario: Auto sandbox driver selects OS-appropriate backend
+- **WHEN** `sandbox.enabled: true` and `sandbox.driver: auto` are configured
+- **THEN** session startup selects Seatbelt on macOS or Bubblewrap on Linux and either establishes the complete policy boundary or reports an actionable unsupported-boundary error without creating an unrestricted session
+
+#### Scenario: Sandbox blocks unauthorized filesystem writes outside workspace
+- **WHEN** a sandboxed session permits writes only inside its workspace and temporary storage
+- **THEN** writes inside those locations succeed and a direct write to a file outside the policy fails
+
+#### Scenario: Server-mediated execution cannot bypass filesystem restrictions
+- **WHEN** a sandboxed pane invokes tmux `run-shell`, `new-window`, or an equivalent process-launching operation to write outside its policy
+- **THEN** the operation is rejected or the launched process remains confined and the unauthorized file is not created
+
+#### Scenario: A less restricted server is not an escape route
+- **WHEN** a sandboxed pane attempts to address another session's less restricted server or the user's personal tmux server using an explicit socket path
+- **THEN** it cannot use that endpoint to execute outside its policy
+
+#### Scenario: Network denial applies to server-created descendants
+- **WHEN** a session with `allow_network: false` launches a command through the tmux server
+- **THEN** external network connections remain denied while the local control transport needed for managed session operations remains available
+
+#### Scenario: Unverified driver cannot silently disable protection
+- **WHEN** enabled sandboxing selects a missing driver, `none`, an empty driver value, or a custom wrapper that does not meet the required boundary
+- **THEN** startup fails with a specific error and does not fall back to unrestricted execution
