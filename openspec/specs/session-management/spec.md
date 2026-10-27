@@ -7,11 +7,23 @@ Manages isolated `tmux` sessions for coding agents with deterministic manual vie
 ## Requirements
 
 ### Requirement: Isolated tmux server socket
-The system SHALL manage all agent terminal sessions on a dedicated `tmux` socket (`-L taimux` by default) so agent sessions are isolated from the user's personal `tmux` server and configuration.
+The system SHALL manage agent sessions in a dedicated logical namespace (`taimux` by default, configurable with `--socket`) isolated from personal tmux. Sandboxed sessions SHALL use policy-isolated server endpoints while remaining addressable by name through namespace-level CLI and MCP lifecycle operations.
 
 #### Scenario: Starting a session does not affect personal tmux
-- **WHEN** a user or agent starts a `taimux` session while a personal default `tmux` server is running
-- **THEN** the session is created on the isolated `taimux` socket with `taimux`-controlled options (`-f /dev/null` baseline) without listing or altering the user's default `tmux` sessions
+- **WHEN** a user or agent starts a taimux session while a personal default tmux server is running
+- **THEN** the session uses taimux-controlled configuration and namespace-level operations neither list nor alter personal tmux sessions
+
+#### Scenario: Mixed policies retain a unified session list
+- **WHEN** sessions with different sandbox policies and an unrestricted session exist in one taimux namespace
+- **THEN** listing returns all of them and attach, capture, and kill address only the endpoint registered to the exact requested session
+
+#### Scenario: Killing the namespace respects endpoint isolation
+- **WHEN** `taimux kill --all` is invoked for a namespace
+- **THEN** all sessions and tracked processes within each backend's cleanup scope in that namespace terminate without affecting another namespace or personal tmux
+
+#### Scenario: Legacy sessions are not upgraded by assertion
+- **WHEN** a session created with the old pane-only sandbox is discovered after upgrade
+- **THEN** diagnostics identify its protection as legacy and require a restart before treating it as protected by the corrected policy
 
 ### Requirement: Manual viewport geometry lock
 The system SHALL create sessions with fixed terminal dimensions (`--cols` and `--rows`, defaulting to configured values such as 120x36) and set `window-size manual` so attaching human clients never resize the agent's terminal viewport.
@@ -25,7 +37,7 @@ The system SHALL create sessions with fixed terminal dimensions (`--cols` and `-
 - **THEN** the pane dimensions inside session `app` remain 100 columns by 30 rows
 
 ### Requirement: Session lifecycle management
-The system SHALL provide commands to start (`start`), list (`ls`), and terminate (`kill`) named sessions or all active sessions (`kill --all`).
+The system SHALL provide commands to start (`start`), list (`ls`), and terminate (`kill`) named sessions or all active sessions (`kill --all`). Termination SHALL stop the exact session and tracked processes within its backend's documented cleanup scope. Native macOS cleanup SHALL retain ordinary reparented children in inherited OS sessions without promising universal daemon cleanup.
 
 #### Scenario: Listing active sessions
 - **WHEN** `taimux ls` (or `taimux ls --format json`) is executed with active sessions
@@ -33,22 +45,34 @@ The system SHALL provide commands to start (`start`), list (`ls`), and terminate
 
 #### Scenario: Killing a specific session
 - **WHEN** `taimux kill app` is executed
-- **THEN** the system terminates the `app` session and its descendant processes on the `taimux` socket
+- **THEN** the system terminates the exact `app` session and its tracked processes within the backend's cleanup scope without terminating another session's processes
 
 #### Scenario: Rejecting duplicate session names
 - **WHEN** `taimux start app` is executed and session `app` already exists
 - **THEN** the system returns a non-zero exit code with an error indicating that session `app` already exists
 
 ### Requirement: Human watch mode with emergency kill switch
-The system SHALL support attaching to a session interactively (`taimux attach <name>`) and in read-only watch mode (`taimux attach -w <name>`), where watch mode blocks normal input from reaching the pane, displays a status HUD, and binds an emergency hotkey to immediately terminate the session.
+The system SHALL support interactive attach and read-only watch attach with a status HUD and Ctrl+K emergency termination. A watch client's emergency action SHALL terminate its exact session and tracked processes within the backend's cleanup scope, detach the viewer, and report the outcome. Interactive clients SHALL retain normal Ctrl+K input behavior.
 
 #### Scenario: Watch mode blocks accidental typing
-- **WHEN** a human attaches via `taimux attach -w app` and types alphanumeric keys or `Enter`
+- **WHEN** a human attaches via `taimux attach -w app` and types alphanumeric keys or Enter
 - **THEN** the keystrokes are not forwarded to the terminal pane running inside `app`
 
 #### Scenario: Emergency kill from watch mode
-- **WHEN** a human attached via `taimux attach -w app` triggers the emergency kill keybinding (`Ctrl+K`)
-- **THEN** the system immediately kills the `app` session, detaches the viewer, and reports that the session was terminated by the user
+- **WHEN** a human attached via `taimux attach -w app` presses Ctrl+K while a command and child process are running
+- **THEN** `app` and its tracked processes within the backend's cleanup scope terminate, the viewer detaches, and termination is reported instead of a literal `#{session_name}` lookup error
+
+#### Scenario: Emergency termination targets the triggering watcher
+- **WHEN** two sessions have watch clients and one viewer presses Ctrl+K
+- **THEN** only that viewer's session terminates and the other session retains its watch controls
+
+#### Scenario: Interactive editing is unaffected by watchers
+- **WHEN** an interactive client presses Ctrl+K while a watch client is attached in the namespace
+- **THEN** the key is forwarded as ordinary pane input and neither client is detached or its session terminated
+
+#### Scenario: Failed termination is not reported as success
+- **WHEN** the emergency action cannot terminate the target session or a tracked process within its cleanup scope
+- **THEN** the user receives an actionable failure identifying the session rather than a successful termination message
 
 ### Requirement: Environment diagnostics command
 The system SHALL provide a `taimux doctor` command that verifies `tmux` availability and version compatibility (`>= 3.2`), discovered fonts for screenshot rendering, and available sandbox backends.
@@ -60,3 +84,18 @@ The system SHALL provide a `taimux doctor` command that verifies `tmux` availabi
 #### Scenario: Doctor reports missing tmux
 - **WHEN** `taimux doctor` is executed and `tmux` is not found in `$PATH` or configuration
 - **THEN** the system outputs an actionable error message and exits with a non-zero status code
+
+### Requirement: Native cleanup scope disclosure
+The system SHALL document native cleanup scope. macOS Seatbelt cleanup SHALL cover tracked processes in inherited OS sessions, including ordinary reparented children, and SHALL NOT promise termination of descendants that create a new OS session outside tracked ownership. Linux Bubblewrap cleanup SHALL cover its isolated PID namespace. Termination success SHALL refer to the declared scope.
+
+#### Scenario: Ordinary reparented child remains tracked
+- **WHEN** a protected child starts a background process inside an inherited OS session and its intermediate parent exits
+- **THEN** direct kill and watch Ctrl+K stop that tracked process and preserve another session's processes
+
+#### Scenario: Daemon outside native macOS ownership scope
+- **WHEN** a macOS descendant creates a new OS session and reparents outside tracked ownership before cleanup
+- **THEN** documentation identifies that process as outside native termination guarantees, a surviving process retains its inherited sandbox restrictions, and session termination success makes no claim of universal daemon cleanup
+
+#### Scenario: Scoped cleanup failure remains a failure
+- **WHEN** a process within the declared cleanup scope cannot be stopped
+- **THEN** the system reports a termination failure rather than using the documented daemon limitation to claim success
