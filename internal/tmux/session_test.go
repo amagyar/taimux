@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,7 +57,6 @@ func TestResolveBinary(t *testing.T) {
 
 func TestSessionLifecycleAndManualGeometry(t *testing.T) {
 	requireUnixSocket(t)
-	cleanupStaleTestSockets()
 	socket := fmt.Sprintf("taimux-test-%d", time.Now().UnixNano())
 	client, err := NewClient("", socket)
 	if err != nil {
@@ -131,27 +129,5 @@ func TestSessionLifecycleAndManualGeometry(t *testing.T) {
 	err = client.Kill(ctx, "app")
 	if err == nil || err.Error() != `no session named "app"` {
 		t.Fatalf("expected clean 'no session named \"app\"' error, got: %v", err)
-	}
-}
-
-func cleanupStaleTestSockets() {
-	matches, _ := filepath.Glob("/private/tmp/tmux-*/taimux-*")
-	for _, sockPath := range matches {
-		base := filepath.Base(sockPath)
-		if base == "taimux" {
-			continue
-		}
-		info, err := os.Stat(sockPath)
-		if err != nil || time.Since(info.ModTime()) < 5*time.Minute {
-			continue
-		}
-		if strings.HasPrefix(base, "taimux-ro-test") ||
-			strings.HasPrefix(base, "taimux-probe") ||
-			strings.HasPrefix(base, "taimux-test-") ||
-			strings.HasPrefix(base, "taimux-watch-") {
-			if c, err := NewClient("", base); err == nil {
-				_ = c.KillAll(context.Background())
-			}
-		}
 	}
 }

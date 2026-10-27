@@ -73,6 +73,13 @@ var ErrWaitTimeout = errors.New("timed out waiting for terminal viewport conditi
 // Send dispatches keystrokes to the target session's active pane and optionally waits
 // for the viewport to settle (--settle) or match a regular expression (--wait-for / --wait-for-new).
 func (c *Client) Send(ctx context.Context, opts SendOptions) (*CaptureResult, error) {
+	if !c.bound {
+		b, err := c.sessionClient(ctx, opts.Session)
+		if err != nil {
+			return nil, err
+		}
+		return b.Send(ctx, opts)
+	}
 	session := strings.TrimSpace(opts.Session)
 	if session == "" {
 		return nil, fmt.Errorf("session name cannot be empty")
@@ -116,6 +123,13 @@ func (c *Client) Send(ctx context.Context, opts SendOptions) (*CaptureResult, er
 // Wait pauses for opts.For (if > 0) and then waits for any configured --settle,
 // --wait-for, or --wait-for-new conditions before returning the captured viewport.
 func (c *Client) Wait(ctx context.Context, opts WaitOptions) (*CaptureResult, error) {
+	if !c.bound {
+		b, err := c.sessionClient(ctx, opts.Session)
+		if err != nil {
+			return nil, err
+		}
+		return b.Wait(ctx, opts)
+	}
 	session := strings.TrimSpace(opts.Session)
 	if session == "" {
 		return nil, fmt.Errorf("session name cannot be empty")
@@ -156,6 +170,13 @@ func (c *Client) Wait(ctx context.Context, opts WaitOptions) (*CaptureResult, er
 // Capture inspects the current visible viewport of a session, optionally waiting for
 // --settle stability or --wait-for / --wait-for-new regex matching first.
 func (c *Client) Capture(ctx context.Context, opts CaptureOptions) (*CaptureResult, error) {
+	if !c.bound {
+		b, err := c.sessionClient(ctx, opts.Session)
+		if err != nil {
+			return nil, err
+		}
+		return b.Capture(ctx, opts)
+	}
 	session := strings.TrimSpace(opts.Session)
 	if session == "" {
 		return nil, fmt.Errorf("session name cannot be empty")
@@ -283,13 +304,14 @@ func hasNewRegexMatch(re *regexp.Regexp, baselineText string, baselineCount int,
 
 func (c *Client) captureSnapshot(ctx context.Context, session string, includeANSI bool, scrollback int, includeStyles bool) (*CaptureResult, error) {
 	targetPane := "=" + session + ":"
-	metaFormat := "#{window_width}\t#{window_height}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{pane_current_command}"
+	sep := metadataSeparator()
+	metaFormat := strings.Join([]string{"#{window_width}", "#{window_height}", "#{cursor_x}", "#{cursor_y}", "#{cursor_flag}", "#{pane_current_command}"}, sep)
 	metaOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", targetPane, metaFormat)
 	if err != nil {
 		return nil, fmt.Errorf("tmux display-message failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 
-	parts := strings.Split(strings.TrimSpace(metaOut), "\t")
+	parts := strings.Split(strings.TrimSpace(metaOut), sep)
 	var (
 		cols, rows       int
 		cursorX, cursorY int

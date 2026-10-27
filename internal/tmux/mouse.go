@@ -158,6 +158,13 @@ func sgrButtonCode(btn MouseButton) (int, error) {
 // injects 1-based SGR 1006 mouse escape sequences via `tmux send-keys -l`, and optionally
 // waits for the viewport to settle (--settle) or match a regular expression (--wait-for).
 func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, error) {
+	if !c.bound {
+		b, err := c.sessionClient(ctx, opts.Session)
+		if err != nil {
+			return nil, err
+		}
+		return b.Mouse(ctx, opts)
+	}
 	session := strings.TrimSpace(opts.Session)
 	if session == "" {
 		return nil, fmt.Errorf("session name cannot be empty")
@@ -176,11 +183,12 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 	}
 
 	targetPane := "=" + session + ":"
-	dimOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", targetPane, "#{window_width}\t#{window_height}")
+	sep := metadataSeparator()
+	dimOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", targetPane, "#{window_width}"+sep+"#{window_height}")
 	if err != nil {
 		return nil, fmt.Errorf("tmux display-message failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
-	parts := strings.Split(strings.TrimSpace(dimOut), "\t")
+	parts := strings.Split(strings.TrimSpace(dimOut), sep)
 	if len(parts) < 2 {
 		return nil, fmt.Errorf("unexpected tmux window dimension output %q", dimOut)
 	}

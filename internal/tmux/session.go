@@ -19,6 +19,9 @@ type SessionInfo struct {
 	Rows              int       `json:"rows"`
 	ForegroundCommand string    `json:"foreground_command"`
 	CreatedAt         time.Time `json:"created_at"`
+	ID                string    `json:"id,omitempty"`
+	Protection        string    `json:"protection"`
+	PolicyVersion     int       `json:"policy_version,omitempty"`
 }
 
 // StartOptions configures a new taimux session.
@@ -42,7 +45,7 @@ func (c *Client) HasSession(ctx context.Context, name string) bool {
 }
 
 // Start creates a new isolated tmux session with manual window sizing and optional sandboxing.
-func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, error) {
+func (c *Client) startPane(ctx context.Context, opts StartOptions) (*SessionInfo, error) {
 	name := strings.TrimSpace(opts.Name)
 	if name == "" {
 		return nil, fmt.Errorf("session name cannot be empty")
@@ -72,14 +75,6 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 		cmdToRun = []string{shell}
 	}
 
-	if opts.SandboxPolicy.Enabled {
-		wrapped, err := sandbox.Wrap(cmdToRun, opts.SandboxPolicy)
-		if err != nil {
-			return nil, fmt.Errorf("wrap command in sandbox: %w", err)
-		}
-		cmdToRun = wrapped
-	}
-
 	args := []string{
 		"new-session",
 		"-d",
@@ -92,7 +87,11 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 		"-e", "HISTCONTROL=ignorespace:ignoreboth",
 	}
 	if len(cmdToRun) > 0 && filepath.Base(cmdToRun[0]) == "zsh" {
-		if zdotdir, err := ensureZshNoHistoryShim(); err == nil {
+		shimDir := filepath.Join(os.TempDir(), "taimux-zdotdir")
+		if c.record != nil && c.record.Protected {
+			shimDir = filepath.Join(c.record.RunDir, "zdotdir")
+		}
+		if zdotdir, err := ensureZshNoHistoryShimAt(shimDir); err == nil {
 			origZdotdir := os.Getenv("ZDOTDIR")
 			if origZdotdir == "" {
 				origZdotdir = os.Getenv("HOME")
@@ -114,22 +113,22 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 
 	// Lock window geometry to manual so attaching human clients never resize the agent viewport.
 	if _, stderr, err := c.run(ctx, false, "set-option", "-w", "-t", "="+name+":", "window-size", "manual"); err != nil {
-		_ = c.Kill(ctx, name)
+		_, _, _ = c.runDirect(ctx, false, "kill-session", "-t", "="+name)
 		return nil, fmt.Errorf("tmux set window-size manual failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 	if _, stderr, err := c.run(ctx, false, "resize-window", "-t", "="+name+":", "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows)); err != nil {
-		_ = c.Kill(ctx, name)
+		_, _, _ = c.runDirect(ctx, false, "kill-session", "-t", "="+name)
 		return nil, fmt.Errorf("tmux resize-window failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 	if _, stderr, err := c.run(ctx, false, "set-option", "-t", name, "history-limit", "50000"); err != nil {
-		_ = c.Kill(ctx, name)
+		_, _, _ = c.runDirect(ctx, false, "kill-session", "-t", "="+name)
 		return nil, fmt.Errorf("tmux set history-limit failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 
 	// Attach a hidden writable control-mode client (-C -f ignore-size) owned by taimux so
 	// send-keys continues to work even when a human attaches in read-only watch mode (-r).
 	if _, err := c.ensureWritableClient(ctx, name); err != nil {
-		_ = c.Kill(ctx, name)
+		_, _, _ = c.runDirect(ctx, false, "kill-session", "-t", "="+name)
 		return nil, fmt.Errorf("tmux attach control client failed: %w", err)
 	}
 
@@ -150,8 +149,9 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 }
 
 // List returns all active sessions on the isolated taimux socket.
-func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
-	format := "#{session_name}\t#{window_width}\t#{window_height}\t#{pane_current_command}\t#{session_created}"
+func (c *Client) listRaw(ctx context.Context) ([]SessionInfo, error) {
+	sep := metadataSeparator()
+	format := strings.Join([]string{"#{session_name}", "#{window_width}", "#{window_height}", "#{pane_current_command}", "#{session_created}", "#{@taimux_watch_source}"}, sep)
 	stdout, stderr, err := c.run(ctx, false, "list-sessions", "-F", format)
 	if err != nil {
 		if isNoServerError(stderr) {
@@ -161,13 +161,13 @@ func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	var result []SessionInfo
+	result := make([]SessionInfo, 0)
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		parts := strings.Split(line, "\t")
-		if len(parts) < 5 {
+		parts := strings.Split(line, sep)
+		if len(parts) < 6 || parts[5] != "" {
 			continue
 		}
 		cols, _ := strconv.Atoi(parts[1])
@@ -189,28 +189,14 @@ func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
 }
 
 // Kill terminates a single named session on the isolated socket.
-func (c *Client) Kill(ctx context.Context, name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("session name cannot be empty")
-	}
-	if !c.HasSession(ctx, name) {
-		return fmt.Errorf("no session named %q", name)
-	}
-	if _, stderr, err := c.run(ctx, false, "kill-session", "-t", "="+name); err != nil {
-		if isNoServerError(stderr) {
-			return fmt.Errorf("no session named %q", name)
-		}
-		return fmt.Errorf("failed to kill session %q: %w (%s)", name, err, strings.TrimSpace(stderr))
-	}
-	return nil
-}
-
 // ensureZshNoHistoryShim creates a lightweight ZDOTDIR shim that sources the user's real
 // zsh startup files (preserving PATH, aliases, and tools) and then disables history file
 // persistence so taimux sessions never pollute ~/.zsh_history.
 func ensureZshNoHistoryShim() (string, error) {
-	dir := filepath.Join(os.TempDir(), "taimux-zdotdir")
+	return ensureZshNoHistoryShimAt(filepath.Join(os.TempDir(), "taimux-zdotdir"))
+}
+
+func ensureZshNoHistoryShimAt(dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -255,14 +241,6 @@ SAVEHIST=0
 }
 
 // KillAll terminates the entire isolated tmux server and all its sessions.
-func (c *Client) KillAll(ctx context.Context) error {
-	_, stderr, err := c.run(ctx, false, "kill-server")
-	if err != nil && !isNoServerError(stderr) {
-		return fmt.Errorf("failed to kill taimux server: %w (%s)", err, strings.TrimSpace(stderr))
-	}
-	return nil
-}
-
 // SetSessionOption stores a custom user option (e.g. "@taimux_record_dir") on a session's window.
 func (c *Client) SetSessionOption(ctx context.Context, name, option, value string) error {
 	_, stderr, err := c.run(ctx, false, "set-option", "-w", "-t", "="+name+":", option, value)

@@ -37,6 +37,13 @@ var ErrExecTimeout = errors.New("command execution timed out")
 // Exec runs a shell command synchronously inside the named session's stateful shell,
 // blocking via `tmux wait-for` lock/unlock signaling, and returns isolated output and the exit code.
 func (c *Client) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, error) {
+	if !c.bound {
+		b, err := c.sessionClient(ctx, opts.Session)
+		if err != nil {
+			return nil, err
+		}
+		return b.Exec(ctx, opts)
+	}
 	session := strings.TrimSpace(opts.Session)
 	if session == "" {
 		return nil, fmt.Errorf("session name cannot be empty")
@@ -50,7 +57,11 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, error
 	startMarker := fmt.Sprintf("__TAIMUX_%s_START__", id)
 	endPrefix := fmt.Sprintf("__TAIMUX_%s_END:", id)
 
-	innerPath := filepath.Join(os.TempDir(), fmt.Sprintf("taimux-inner-%s.sh", id))
+	scriptDir := os.TempDir()
+	if c.record != nil && c.record.Protected {
+		scriptDir = c.record.RunDir
+	}
+	innerPath := filepath.Join(scriptDir, fmt.Sprintf("taimux-inner-%s.sh", id))
 	if err := os.WriteFile(innerPath, []byte(opts.Command+"\n"), 0o600); err != nil {
 		return nil, fmt.Errorf("write temporary inner command script: %w", err)
 	}
@@ -59,15 +70,22 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, error
 	displayCmd := strings.ReplaceAll(strings.TrimSpace(opts.Command), "\n", "; ")
 	displayCmd = strings.ReplaceAll(displayCmd, "'", "'\\''")
 
-	scriptPath := filepath.Join(os.TempDir(), fmt.Sprintf("taimux-cmd-%s.sh", id))
+	scriptPath := filepath.Join(scriptDir, fmt.Sprintf("taimux-cmd-%s.sh", id))
+	completionCmd := shellJoin(append(append([]string{c.Binary}, c.baseArgs(false)...), "wait-for", "-U", channel))
+	completionPath := ""
+	if c.record != nil && c.record.Protected {
+		completionPath = filepath.Join(c.record.RunDir, "exec-"+id+".done")
+		completionCmd = "printf '%s\\n' \"$__taimux_ec\" > " + shellQuote(completionPath)
+		defer os.Remove(completionPath)
+	}
 	wrapperContent := fmt.Sprintf(
 		"HISTFILE=/dev/null; SAVEHIST=0; HISTFILESIZE=0\n"+
 			"printf '\\033[1A\\r\\033[2K$ %%s\\n__TAIMUX_%%s_START__\\n' '%s' '%s'\n"+
 			". '%s'\n"+
 			"__taimux_ec=$?\n"+
 			"printf '\\n__TAIMUX_%%s_END:%%d__\\n' '%s' \"$__taimux_ec\"\n"+
-			"'%s' -L '%s' wait-for -U '%s'\n",
-		displayCmd, id, innerPath, id, c.Binary, c.Socket, channel,
+			"%s\n",
+		displayCmd, id, innerPath, id, completionCmd,
 	)
 	if err := os.WriteFile(scriptPath, []byte(wrapperContent), 0o600); err != nil {
 		return nil, fmt.Errorf("write temporary command script: %w", err)
@@ -95,13 +113,34 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, error
 	}
 
 	// 3. Block until the shell command unlocks the channel or timeout expires.
-	waitCtx := ctx
+	waitCtx, waitCancel := context.WithCancel(ctx)
+	defer waitCancel()
 	var cancel context.CancelFunc
 	if opts.Timeout > 0 {
 		waitCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
 		defer cancel()
 	}
 
+	if completionPath != "" {
+		// The protected Linux server denies connect() in descendants, including a
+		// pane-side tmux client. Relay completion from a session-local file using
+		// the unrestricted host observer; no durable job behavior is introduced.
+		go func() {
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-waitCtx.Done():
+					return
+				case <-ticker.C:
+					if _, err := os.Stat(completionPath); err == nil {
+						_, _, _ = c.run(waitCtx, false, "wait-for", "-U", channel)
+						return
+					}
+				}
+			}
+		}()
+	}
 	_, _, waitErr := c.run(waitCtx, false, "wait-for", "-L", channel)
 	if waitErr != nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 		if opts.KillOnTimeout {

@@ -50,7 +50,7 @@ func newRootCmd() *cobra.Command {
 	}
 	cmd.SetVersionTemplate(version.String() + "\n")
 
-	cmd.PersistentFlags().StringVar(&opts.socket, "socket", "", "Isolated tmux socket name (default \"taimux\")")
+	cmd.PersistentFlags().StringVar(&opts.socket, "socket", "", "Logical taimux session namespace (default \"taimux\")")
 	cmd.PersistentFlags().StringVar(&opts.tmuxBin, "tmux-bin", "", "Path to tmux binary (default resolved from $PATH)")
 
 	cmd.AddCommand(
@@ -70,6 +70,7 @@ func newRootCmd() *cobra.Command {
 		newVersionCmd(),
 		newMCPCmd(&opts),
 		newRecordDaemonCmd(&opts),
+		newWatchKillCmd(&opts),
 	)
 
 	return cmd
@@ -248,10 +249,10 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tCOMMAND\tCREATED")
+			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tPROTECTION\tCOMMAND\tCREATED")
 			for _, s := range sessions {
-				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%s\n",
-					s.Name, s.Cols, s.Rows, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
+				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%s\t%s\n",
+					s.Name, s.Cols, s.Rows, s.Protection, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
 			}
 			return tw.Flush()
 		},
@@ -912,13 +913,16 @@ func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format str
 
 // DoctorReport holds diagnostic results for `taimux doctor`.
 type DoctorReport struct {
-	TmuxBinary       string   `json:"tmux_binary"`
-	TmuxVersion      string   `json:"tmux_version"`
-	Socket           string   `json:"socket"`
-	SandboxDriver    string   `json:"sandbox_driver"`
-	SandboxAvailable bool     `json:"sandbox_available"`
-	DiscoveredFonts  []string `json:"discovered_fonts"`
-	EmbeddedFallback bool     `json:"embedded_fallback"`
+	TmuxBinary       string             `json:"tmux_binary"`
+	TmuxVersion      string             `json:"tmux_version"`
+	Socket           string             `json:"socket"`
+	SandboxDriver    string             `json:"sandbox_driver"`
+	SandboxAvailable bool               `json:"sandbox_available"`
+	DiscoveredFonts  []string           `json:"discovered_fonts"`
+	EmbeddedFallback bool               `json:"embedded_fallback"`
+	SandboxSupported bool               `json:"sandbox_supported"`
+	SandboxReason    string             `json:"sandbox_reason,omitempty"`
+	Sessions         []tmux.SessionInfo `json:"sessions"`
 }
 
 func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
@@ -951,6 +955,16 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 				drvAvail = drv.Available()
 			}
 
+			policy := sandbox.PolicyFromConfig(cfg.Sandbox, "")
+			_, supportErr := sandbox.ServerSupport(policy)
+			client, err := tmux.NewClient(bin, cfg.Tmux.Socket)
+			if err != nil {
+				return err
+			}
+			sessions, err := client.List(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("inspect namespace registry: %w", err)
+			}
 			fonts := render.DiscoverLocalNerdFonts()
 			report := DoctorReport{
 				TmuxBinary:       bin,
@@ -960,8 +974,13 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 				SandboxAvailable: drvAvail,
 				DiscoveredFonts:  fonts,
 				EmbeddedFallback: true,
+				SandboxSupported: supportErr == nil,
+				Sessions:         sessions,
 			}
 
+			if supportErr != nil {
+				report.SandboxReason = supportErr.Error()
+			}
 			if strings.EqualFold(format, "json") {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
@@ -972,6 +991,12 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			_, _ = fmt.Fprintf(out, "tmux binary:       %s (%s)\n", report.TmuxBinary, report.TmuxVersion)
 			_, _ = fmt.Fprintf(out, "tmux socket:       %s\n", report.Socket)
 			_, _ = fmt.Fprintf(out, "sandbox driver:    %s (available: %v)\n", report.SandboxDriver, report.SandboxAvailable)
+			_, _ = fmt.Fprintf(out, "protected server: supported: %v %s\n", report.SandboxSupported, report.SandboxReason)
+			for _, session := range report.Sessions {
+				if session.Protection == "legacy_unverified" {
+					_, _ = fmt.Fprintf(out, "legacy session: %s (protection unverified; restart to obtain current policy)\n", session.Name)
+				}
+			}
 			_, _ = fmt.Fprintf(out, "local nerd fonts:  %d discovered\n", len(report.DiscoveredFonts))
 			_, _ = fmt.Fprintf(out, "embedded fallback: enabled (procedural primitives + embedded symbol fallback)\n")
 			return nil
@@ -1209,6 +1234,28 @@ func newMCPCmd(rootOpts *rootOptions) *cobra.Command {
 			return srv.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
+	return cmd
+}
+
+func newWatchKillCmd(opts *rootOptions) *cobra.Command {
+	var name, identity, server string
+	cmd := &cobra.Command{Use: "__watch-kill", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if name == "" || identity == "" {
+			return fmt.Errorf("missing emergency target identity")
+		}
+		// Emergency termination must not depend on a project YAML file remaining
+		// readable/valid after the watcher attached.
+		c, err := tmux.NewClient(opts.tmuxBin, opts.socket)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
+		defer cancel()
+		return c.EmergencyKill(ctx, name, identity, server)
+	}}
+	cmd.Flags().StringVar(&name, "session", "", "Exact registered session name")
+	cmd.Flags().StringVar(&identity, "identity", "", "Immutable session identity")
+	cmd.Flags().StringVar(&server, "server", "", "Expected server process identity")
 	return cmd
 }
 

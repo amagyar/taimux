@@ -1,0 +1,39 @@
+name: Session security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install native tools on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux bubblewrap python3
+          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Install native tools on macOS
+        if: runner.os == 'macOS'
+        run: brew install tmux
+      - name: Test native behavior and security boundary
+        run: go test ./...
+      - name: Check concurrency
+        run: go test -race ./internal/tmux ./internal/mcp ./internal/recorder
+      - name: Vet
+        run: go vet ./...

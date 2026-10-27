@@ -18,7 +18,7 @@ npm install -g taimux
 # Install via Homebrew (macOS & Linux)
 brew install taimux/tap/taimux
 
-# Or build from source with Go 1.24+
+# Or build from source with Go 1.26+
 go build -o taimux ./cmd/taimux
 ```
 
@@ -39,6 +39,8 @@ taimux ls --format json
 taimux attach dev
 
 # Attach in read-only, size-locked WATCH mode with status HUD and Ctrl+K emergency kill switch
+# Ctrl+K terminates this session and its managed descendants; Ctrl+B then d only detaches.
+# Interactive clients keep their normal Ctrl+K behavior.
 taimux attach -w dev
 
 # Terminate a specific session or all taimux sessions
@@ -149,3 +151,42 @@ recording:
   output_dir: ".taimux/recordings"
   interval_ms: 100
 ```
+
+## Protected sessions and server routing
+
+Sandboxing applies to the complete tmux server and its descendants. Server commands such as `run-shell` and `new-window` cannot bypass the session's filesystem/network policy. Protected sessions cannot connect to less restricted local tmux control sockets.
+
+| Backend | Protected-server support |
+| :--- | :--- |
+| macOS Seatbelt (`auto` on macOS) | Supports `allow_network: true` and `false`; Unix control access is reserved for host clients; confined descendants cannot connect back to the server. |
+| Linux Bubblewrap (`auto` on Linux) | Requires `allow_network: false`, user/PID/network namespaces, and seccomp support. Private runtime views and an inherited socket filter also block foreign pathname Unix sockets, including connectionless datagrams exposed through workspace mounts. |
+| Docker | Fails closed: a verified complete-server image and isolated host-control transport are not yet available. Pane-only containers are not treated as protected servers. |
+| `custom`, `none`, or an empty driver | Rejected when sandboxing is enabled. Use `sandbox.enabled: false` for explicitly unrestricted sessions. |
+
+On Linux, configure the network policy before starting a protected session:
+
+```yaml
+sandbox:
+  enabled: true
+  driver: auto
+  allow_network: false
+  writable_paths:
+    - "."
+    - "/tmp"
+```
+
+A missing backend, unsupported configuration, or failed confinement setup returns an error without starting an unrestricted replacement. Bubblewrap's temporary directories are private views; explicitly selected workspace directories remain accessible. Protected shell execution uses a session-local completion channel so pane processes do not need access to an unrestricted server.
+
+`--socket` selects a logical namespace. Unrestricted sessions use its conventional tmux socket; each protected session has a separate endpoint. Use `taimux ls`, `attach`, `capture`, and `kill` (or MCP equivalents) to address all sessions. Raw `tmux -L taimux` only lists the conventional server. `kill --all` operates on the selected namespace and leaves other namespaces and personal tmux untouched.
+
+Session JSON includes an immutable `id`, `protection`, and `policy_version`. Protection is `protected`, `unrestricted`, or `legacy_unverified`. `taimux doctor --format json` distinguishes backend installation (`sandbox_available`) from complete-server support (`sandbox_supported`, with `sandbox_reason`) and reports session protection. Sessions created by older versions have unverified protection; restart them to obtain the corrected boundary. Attaching a watcher does not upgrade a legacy sandbox.
+
+Owner-only registry metadata lives under `/tmp/taimux-state-<uid>` (resolved to its canonical path). This fixed control location lets every protected session exclude host control metadata, even when temporary-directory writes are allowed. Registry corruption or endpoint/process identity mismatch fails explicitly instead of redirecting requests to another server. Host control uses a socket hard link in protected state, rather than trusting a pathname writable by the pane. Bound clients also disable automatic server creation, so a server dying during a request cannot trigger an unrestricted replacement. Session control sockets are pinned to their original filesystem identity, and watch termination uses the identity captured at attachment so reusing a display name cannot redirect a stale watcher.
+
+Watchers use an internal grouped tmux session sharing the original panes, with independent prefix options and a persistent default watch key table. Those internal views are omitted from `ls` and removed when no longer needed. This keeps Ctrl+K active after Ctrl+B/Escape without changing interactive session bindings.
+
+An open lifecycle limitation remains on macOS: cleanup now retains ordinary reparented children through recorded OS session membership, but a descendant that explicitly creates a new OS session can leave that ownership scope. Universal daemon cleanup is not verified; see the active change's verification report before treating emergency termination as that stronger guarantee. Restart protected sessions created by earlier development builds to populate the new process-ownership metadata.
+
+## Development checks
+
+Run `go test ./...` and `go vet ./...` with Go 1.26+, tmux, and Python 3 installed. Native security tests also require Seatbelt on macOS or Bubblewrap with namespace/seccomp support on Linux, plus permission to create Unix sockets and PTYs. The tests use isolated session namespaces and disposable files. `.github/workflows/security.yml` runs these checks on macOS and Ubuntu.

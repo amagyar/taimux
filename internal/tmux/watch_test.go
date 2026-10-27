@@ -3,15 +3,19 @@ package tmux
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestBuildAttachArgs(t *testing.T) {
-	c := &Client{Binary: "/usr/bin/tmux", Socket: "taimux"}
+	c := &Client{Binary: "/usr/bin/tmux", Socket: "taimux", bound: true}
 
 	watchArgs := c.BuildAttachArgs("agent-1", true)
 	wantWatch := "-L taimux attach-session -t =agent-1 -r -f read-only,ignore-size"
@@ -69,13 +73,13 @@ func TestConfigureWatchModeAndEmergencyKillBinding(t *testing.T) {
 		t.Errorf("expected status-right to contain client_readonly and EMERGENCY KILL, got %q", statusRight)
 	}
 
-	// Verify C-k binding in root keytable uses detach-client -E (permitted in read-only mode)
-	bindings, stderr, err := client.run(ctx, false, "list-keys", "-T", "root")
+	// The private watch table uses read-only-permitted detach-client -E.
+	bindings, stderr, err := client.run(ctx, false, "list-keys", "-T", testWatchTable(t, client, "watched"))
 	if err != nil {
 		t.Fatalf("list-keys failed: %v (%s)", err, stderr)
 	}
-	if !strings.Contains(bindings, "C-k") || !strings.Contains(bindings, "detach-client -E") || !strings.Contains(bindings, "kill-session") || !strings.Contains(bindings, "#{session_name}") {
-		t.Fatalf("expected root keytable to bind C-k to detach-client -E ... kill-session -t '=#{session_name}', got:\n%s", bindings)
+	if !strings.Contains(bindings, "C-k") || !strings.Contains(bindings, "detach-client -E") || !strings.Contains(bindings, "__watch-kill") || strings.Contains(bindings, "#{session_name}") {
+		t.Fatalf("expected a private watch binding to the literal-identity termination helper, got:\n%s", bindings)
 	}
 
 	// Verify CleanupWatchMode unbinds C-k and turns status HUD off
@@ -89,8 +93,8 @@ func TestConfigureWatchModeAndEmergencyKillBinding(t *testing.T) {
 	if strings.TrimSpace(statusState) != "off" {
 		t.Errorf("expected status=off after CleanupWatchMode, got %q", strings.TrimSpace(statusState))
 	}
-	bindingsAfter, _, _ := client.run(ctx, false, "list-keys", "-T", "root")
-	if strings.Contains(bindingsAfter, "kill-session") {
+	bindingsAfter, _, _ := client.run(ctx, false, "list-keys", "-T", testWatchTable(t, client, "watched"))
+	if strings.Contains(bindingsAfter, "__watch-kill") {
 		t.Errorf("expected C-k kill-session binding to be removed after CleanupWatchMode, got:\n%s", bindingsAfter)
 	}
 }
@@ -124,7 +128,7 @@ func TestReadOnlyWatcherAllowsExecSendAndMouseWhileIgnoringWatcherKeys(t *testin
 	// Attach a read-only watcher via `script -q /dev/null tmux -L <sock> attach-session -t =lab -r -f read-only,ignore-size`
 	roCtx, roCancel := context.WithCancel(ctx)
 	defer roCancel()
-	roCmd := exec.CommandContext(roCtx, "script", append([]string{"-q", "/dev/null", client.Binary}, client.BuildAttachArgs("lab", true)...)...)
+	roCmd := watchScriptCommand(roCtx, client, "lab", true)
 	roCmd.Env = append(cleanTmuxEnv(os.Environ()), "TERM=xterm-256color")
 	roStdin, err := roCmd.StdinPipe()
 	if err != nil {
@@ -143,9 +147,9 @@ func TestReadOnlyWatcherAllowsExecSendAndMouseWhileIgnoringWatcherKeys(t *testin
 	deadline := time.Now().Add(2 * time.Second)
 	hasReadOnlyClient := false
 	for time.Now().Before(deadline) {
-		out, _, _ := client.run(ctx, false, "list-clients", "-t", "=lab", "-F", "#{client_name}\t#{client_readonly}\t#{client_control_mode}")
+		out, _, _ := listTestWatchClients(ctx, client, "lab", "#{client_name}|#{client_readonly}|#{client_control_mode}")
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			parts := strings.Split(line, "\t")
+			parts := strings.Split(line, "|")
 			if len(parts) >= 3 && parts[1] == "1" && parts[2] == "0" {
 				hasReadOnlyClient = true
 				break
@@ -278,7 +282,7 @@ func TestMultiSessionWatchPreservesKillSwitchUntilLastWatcherDetaches(t *testing
 	// Attach a read-only watcher to term1
 	roCtx, roCancel := context.WithCancel(ctx)
 	defer roCancel()
-	roCmd := exec.CommandContext(roCtx, "script", append([]string{"-q", "/dev/null", client.Binary}, client.BuildAttachArgs("term1", true)...)...)
+	roCmd := watchScriptCommand(roCtx, client, "term1", true)
 	roCmd.Env = append(cleanTmuxEnv(os.Environ()), "TERM=xterm-256color")
 	roStdin, err := roCmd.StdinPipe()
 	if err != nil {
@@ -309,16 +313,16 @@ func TestMultiSessionWatchPreservesKillSwitchUntilLastWatcherDetaches(t *testing
 		t.Fatalf("CleanupWatchMode(term2) failed: %v", err)
 	}
 
-	// C-k must remain bound in root keytable because term1 still has a read-only watcher attached!
-	bindings, _, err := client.run(ctx, false, "list-keys", "-T", "root")
+	// Cleaning another session must not remove this active watcher's table.
+	bindings, _, err := client.run(ctx, false, "list-keys", "-T", testWatchTable(t, client, "term1"))
 	if err != nil {
 		t.Fatalf("list-keys failed: %v", err)
 	}
-	if !strings.Contains(bindings, "C-k") || !strings.Contains(bindings, "#{session_name}") {
+	if !strings.Contains(bindings, "C-k") || strings.Contains(bindings, "#{session_name}") {
 		t.Fatalf("expected C-k kill binding to remain active while term1 watcher is attached, got:\n%s", bindings)
 	}
 
-	// Now detach term1 watcher and run CleanupWatchMode(term1); C-k should be unbound
+	// Now detach the last viewer and remove only that session's unused table.
 	roCancel()
 	_ = roCmd.Wait()
 	for i := 0; i < 20 && client.hasReadOnlyWatchers(ctx); i++ {
@@ -327,8 +331,281 @@ func TestMultiSessionWatchPreservesKillSwitchUntilLastWatcherDetaches(t *testing
 	if err := client.CleanupWatchMode(ctx, "term1"); err != nil {
 		t.Fatalf("CleanupWatchMode(term1) failed: %v", err)
 	}
-	bindingsAfter, _, _ := client.run(ctx, false, "list-keys", "-T", "root")
-	if strings.Contains(bindingsAfter, "kill-session") {
+	bindingsAfter, _, _ := client.run(ctx, false, "list-keys", "-T", testWatchTable(t, client, "term1"))
+	if strings.Contains(bindingsAfter, "__watch-kill") {
 		t.Fatalf("expected C-k binding to be removed after last watcher detached, got:\n%s", bindingsAfter)
+	}
+}
+
+// script's argument syntax differs between BSD/macOS and util-linux.
+func watchScriptCommand(ctx context.Context, c *Client, name string, watch bool) *exec.Cmd {
+	args := append([]string{c.Binary}, c.BuildAttachArgs(name, watch)...)
+	if runtime.GOOS == "linux" {
+		return exec.CommandContext(ctx, "script", "-q", "-c", shellJoin(args), "/dev/null")
+	}
+	return exec.CommandContext(ctx, "script", append([]string{"-q", "/dev/null"}, args...)...)
+}
+
+func testWatchTable(t *testing.T, c *Client, name string) string {
+	t.Helper()
+	out, _, err := c.run(context.Background(), false, "display-message", "-p", "-t", "="+name+":", "#{session_id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.watchTable(strings.TrimSpace(out))
+}
+
+func listTestWatchClients(ctx context.Context, c *Client, name, format string) (string, string, error) {
+	b, err := c.sessionClient(ctx, name)
+	if err != nil {
+		return "", "", err
+	}
+	target := b.watchSessionTarget(ctx, name)
+	if target == "" {
+		return "", "", fmt.Errorf("watch view not ready")
+	}
+	return b.runDirect(ctx, false, "list-clients", "-t", target, "-F", format)
+}
+
+func startWatchTestClient(t *testing.T, c *Client, name string, watch bool) io.WriteCloser {
+	t.Helper()
+	if watch {
+		buildWatchHelper(t, c)
+		if err := c.ConfigureWatchMode(context.Background(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := watchScriptCommand(ctx, c, name, watch)
+	cmd.Env = append(cleanTmuxEnv(os.Environ()), "TERM=xterm-256color")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close(); cancel(); cmd.Wait() })
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		out, _, _ := c.run(context.Background(), false, "list-clients", "-t", "="+name, "-F", "#{client_control_mode} #{client_readonly} #{client_key_table}")
+		if watch {
+			out, _, _ = listTestWatchClients(ctx, c, name, "#{client_control_mode} #{client_readonly} #{client_key_table}")
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if watch && strings.HasPrefix(line, "0 1 taimux-watch-") || !watch && strings.HasPrefix(line, "0 0 ") {
+				return in
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("human client did not attach with expected key table")
+	return nil
+}
+
+func buildWatchHelper(t *testing.T, c *Client) {
+	t.Helper()
+	if c.helperBinary != "" {
+		return
+	}
+	c.helperBinary = os.Getenv("TAIMUX_TEST_BINARY")
+	if c.helperBinary == "" {
+		c.helperBinary = filepath.Join(t.TempDir(), "taimux")
+		build := exec.Command("go", "build", "-o", c.helperBinary, "../../cmd/taimux")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build watch helper: %v (%s)", err, out)
+		}
+	}
+}
+
+func TestProtectedWatchFromLaunchingTerminal(t *testing.T) {
+	requireUnixSocket(t)
+	c, err := NewClient("", fmt.Sprintf("taimux-launch-tty-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { c.KillAll(ctx) })
+	buildWatchHelper(t, c)
+	work := t.TempDir()
+	config := "sandbox:\n  enabled: true\n  driver: auto\n  allow_network: false\n  writable_paths: [\".\"]\nrecording:\n  enabled: false\n"
+	if err := os.WriteFile(filepath.Join(work, ".taimux.yaml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Both CLI invocations must share a controlling terminal. Starting the
+	// server from the test process and attaching through a separate PTY misses
+	// the orphaned-background-group EIO on macOS.
+	base := []string{c.helperBinary, "--socket", c.Socket, "--tmux-bin", c.Binary}
+	start := shellJoin(append(append([]string{}, base...), "start", "secure", "--", "/bin/sh"))
+	attach := shellJoin(append(append([]string{}, base...), "attach", "-w", "secure"))
+	command := start + " && " + attach
+	ptyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "linux" {
+		cmd = exec.CommandContext(ptyCtx, "script", "-q", "-e", "-c", command, "/dev/null")
+	} else {
+		cmd = exec.CommandContext(ptyCtx, "script", "-q", "/dev/null", "/bin/sh", "-c", command)
+	}
+	cmd.Dir = work
+	cmd.Env = append(cleanTmuxEnv(os.Environ()), "TERM=xterm-256color")
+	output, err := os.Create(filepath.Join(work, "watch-output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	cmd.Stdout, cmd.Stderr = output, output
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	var watchErr error
+	go func() { watchErr = cmd.Wait(); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+	waitForTable := func(prefix bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		var out string
+		for time.Now().Before(deadline) {
+			select {
+			case <-finished:
+				data, _ := os.ReadFile(output.Name())
+				t.Fatalf("watch exited before processing terminal input: %v (%q)", watchErr, data)
+			default:
+			}
+			out, _, _ = listTestWatchClients(ctx, c, "secure", "#{client_control_mode} #{client_readonly} #{client_key_table}")
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				if prefix && (line == "0 1 prefix" || strings.HasPrefix(line, "0 1 taimux-watch-") && strings.HasSuffix(line, "-prefix")) ||
+					!prefix && strings.HasPrefix(line, "0 1 taimux-watch-") && !strings.HasSuffix(line, "-prefix") {
+					return
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		data, _ := os.ReadFile(output.Name())
+		t.Fatalf("watch did not reach expected key table (prefix=%v, clients=%q): %q", prefix, out, data)
+	}
+	waitForTable(false)
+	if _, err := in.Write([]byte("ignored input\r")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, err := in.Write([]byte{2}); err != nil {
+		t.Fatal(err)
+	}
+	// Seeing the prefix table proves the server read from the launching TTY.
+	waitForTable(true)
+	if _, err := in.Write([]byte("d")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+		if watchErr != nil {
+			t.Fatalf("normal watch detach failed: %v", watchErr)
+		}
+	case <-ptyCtx.Done():
+		t.Fatal("watch detach did not finish")
+	}
+	if !c.HasSession(ctx, "secure") {
+		t.Fatal("normal watch detach terminated the protected session")
+	}
+}
+
+func TestEmergencyKillFromLiveWatch(t *testing.T) {
+	requireUnixSocket(t)
+	c, err := NewClient("", fmt.Sprintf("taimux-watch-live-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { c.KillAll(ctx) })
+	for _, name := range []string{"target", "other"} {
+		if _, err := c.Start(ctx, StartOptions{Name: name, Command: []string{"/bin/sh"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ConfigureWatchMode(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	background, err := c.Exec(ctx, ExecOptions{Session: "target", Command: `sh -c 'trap "" HUP TERM; sleep 300' & echo $!`, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(background.Output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := identifyProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := startWatchTestClient(t, c, "target", true)
+	other := startWatchTestClient(t, c, "other", true)
+	// Input must remain ignored, and the special table must rearm after it.
+	if _, err := in.Write([]byte("ignored input\r")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := in.Write([]byte{11}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for (c.HasSession(ctx, "target") || child.matches()) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if c.HasSession(ctx, "target") {
+		t.Fatal("emergency Ctrl+K left the session running")
+	}
+	if !c.HasSession(ctx, "other") {
+		t.Fatal("wrong session terminated")
+	}
+	if child.matches() {
+		t.Fatal("emergency kill left a signal-resistant background child alive")
+	}
+	if _, err := other.Write([]byte{2, 'd'}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if !c.HasSession(ctx, "other") {
+		t.Fatal("normal detach killed the session")
+	}
+}
+
+func TestInteractiveCtrlKWithWatcher(t *testing.T) {
+	requireUnixSocket(t)
+	c, err := NewClient("", fmt.Sprintf("taimux-watch-input-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { c.KillAll(ctx) })
+	if _, err := c.Start(ctx, StartOptions{Name: "input", Command: []string{"/bin/sh"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the old global binding left on an existing server.
+	if _, stderr, err := c.run(ctx, false, "bind-key", "-T", "root", "C-k", "detach-client", "-E", "tmux kill-session -t '=#{session_name}'"); err != nil {
+		t.Fatalf("legacy fixture: %v %s", err, stderr)
+	}
+	if err := c.ConfigureWatchMode(ctx, "input"); err != nil {
+		t.Fatal(err)
+	}
+	startWatchTestClient(t, c, "input", true)
+	in := startWatchTestClient(t, c, "input", false)
+	if _, err := c.Send(ctx, SendOptions{Session: "input", Keys: []string{"stty -icanon -echo; cat -v"}, Enter: true}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := in.Write([]byte{11}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := c.Capture(ctx, CaptureOptions{Session: "input", WaitFor: `\^K`, Timeout: time.Second})
+	if err != nil {
+		t.Fatalf("Ctrl+K did not reach interactive pane: %v (%+v)", err, snap)
 	}
 }
