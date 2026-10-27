@@ -9,6 +9,14 @@ The system SHALL enforce the configured session filesystem and network policy on
 - **WHEN** `sandbox.enabled: true` and `sandbox.driver: auto` are configured
 - **THEN** session startup selects Seatbelt on macOS or Bubblewrap on Linux and either establishes the complete policy boundary or reports an actionable unsupported-boundary error without creating an unrestricted session
 
+#### Scenario: Native backend remains the default
+- **WHEN** sandboxing is enabled with driver `auto` and no full-containment backend is explicitly selected
+- **THEN** macOS uses native Seatbelt with its documented cleanup scope and does not require a container runtime or virtual machine
+
+#### Scenario: Daemon cleanup scope does not relax sandbox policy
+- **WHEN** a macOS descendant leaves tracked OS session ownership while retaining its inherited Seatbelt policy
+- **THEN** the filesystem and network restrictions continue to apply even though native cleanup makes no promise to stop that separately daemonized process
+
 #### Scenario: Sandbox blocks unauthorized filesystem writes outside workspace
 - **WHEN** a sandboxed session permits writes only inside its workspace and temporary storage
 - **THEN** writes inside those locations succeed and a direct write to a file outside the policy fails

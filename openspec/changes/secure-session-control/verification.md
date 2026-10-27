@@ -1,18 +1,30 @@
 # Verification follow-up: current status
 
-The confirmed ordinary orphan reproduction is fixed, and all five warnings have fixes or permanent coverage. **C1 remains open for daemonized macOS descendants that explicitly create a new OS session.** The user has been asked to select the intended native termination boundary; no narrower guarantee has been accepted implicitly.
+The confirmed ordinary orphan reproduction is fixed, and all five warnings have fixes or permanent coverage. **The user explicitly accepted native Seatbelt as the macOS default with cleanup limited to inherited OS sessions. C1 is closed against that approved contract.** Descendants that create a new OS session outside tracked ownership remain an accepted native-mode limitation; universal daemon-inclusive termination is planned separately in `full-session-containment` and is not implemented by this change.
+
+## Verification against the accepted scope
+
+| Dimension | Result |
+| --- | --- |
+| Completeness | 23/23 tasks complete; all 5 modified/added native requirements mapped to implementation or documentation. |
+| Correctness | 23 scenarios reviewed against the existing code, permanent regressions, recorded native test results, and README cleanup disclosure. C1's broader daemon guarantee was explicitly removed from native scope by user decision, not proven by the native implementation. |
+| Coherence | Proposal, both delta specs, design, and tasks consistently describe backend-scoped cleanup and reference the separate full-containment capability. Native defaults and runtime implementation are unchanged by this planning update. |
+
+Additional mapping for the revised lifecycle/disclosure requirements: `internal/tmux/lifecycle.go` routes direct/emergency/namespace cleanup; `internal/tmux/process_darwin.go` records and discovers inherited OS sessions; `internal/tmux/process_linux.go` discovers owned PID-namespace members. `TestProtectedTerminationOwnsReparentedChildren` covers ordinary orphan cleanup and preservation of another session. README's protected-session section already identifies the native macOS daemon limit. `ServerSupport` and existing native integration tests retain OS-appropriate driver selection without a container dependency.
+
+No applicable verification dimension was skipped. Under the approved native contract, no critical issues or warnings remain from the reviewed findings. This conclusion does not enable a full-containment backend or claim that the daemonized-child behavior has been eliminated. The new `full-session-containment` change is planning only and has its own pending conformance work.
 
 | Finding | Current evidence |
 | --- | --- |
 | C1, ordinary reparented children | `TestProtectedTerminationOwnsReparentedChildren` passes on macOS for direct kill, real watch Ctrl+K, and cleanup after the original pane exits; another protected session's generated child remains untouched. Ownership now uses persisted OS session membership rather than only current parent links. |
-| C1, daemonized children | A temporary macOS test used fork, `setsid()`, and a generated sleep process. That child survived the session-based cleanup. The exact recorded child identity was killed during fixture cleanup and the temporary test source was removed. This remains an applicable unresolved guarantee. |
+| C1, daemonized children | A temporary macOS test used fork, `setsid()`, and a generated sleep process. That child survived the session-based cleanup. The exact recorded child identity was killed during fixture cleanup and the temporary test source was removed. The user explicitly accepted this native-mode limitation; complete daemon cleanup is tracked by `full-session-containment`. |
 | W1 | `TestWatchEmergencySurvivesPrefixCancellation` passes. Private grouped watch views preserve their default key table; interactive clients retain their original session settings. |
 | W2 | `TestOperationsRejectSessionNameReuse` passes separately for Send, Mouse, Capture, and Wait using deterministic command barriers around replacement of the original session. |
 | W3 | `TestCLIMixedPolicyNamespace` and `TestMCPMixedPolicyNamespace` pass with two protected workspaces and one unrestricted session, checking list, capture, targeted kill, and namespace cleanup while preserving another generated namespace. |
 | W4 | `TestConfinedServerBoundary` now checks network outcomes from both server `run-shell` and `new-window` descendants as well as the initial pane. Both supported macOS networking settings passed. |
 | W5 | `TestWatchHelperFailureIsReportedByCLI` passes using a real CLI PTY and deterministic identity mismatch. It checks target-specific failure output, absence of success, failing exit status, and preservation of the original session. |
 
-The macOS complete suite, affected-package race checks, vet, and strict OpenSpec validation passed during this follow-up. The final watch-view ownership guard also passed focused macOS regressions. A Linux run exposed an additional launcher-shutdown race in the new ended-pane regression; Linux ownership now records the PID namespace so cleanup can inspect members after launcher exit. After that fix, all seven rebuilt native Linux test binaries passed, including the new orphan, CLI/MCP, watch, and network regressions. The Node-dependent npm staging test was skipped in the Linux container and ran in the macOS suite. Task 5.1 remains open for the broader macOS boundary; the successful checks do not close the daemonized-child gap.
+The macOS complete suite, affected-package race checks, vet, and strict OpenSpec validation passed during this follow-up. The final watch-view ownership guard also passed focused macOS regressions. A Linux run exposed an additional launcher-shutdown race in the new ended-pane regression; Linux ownership now records the PID namespace so cleanup can inspect members after launcher exit. After that fix, all seven rebuilt native Linux test binaries passed, including the new orphan, CLI/MCP, watch, and network regressions. The Node-dependent npm staging test was skipped in the Linux container and ran in the macOS suite. Task 5.1 is complete against the subsequently approved native scope. Recording that scope changed planning artifacts and README wording only, so the existing runtime test results remain applicable; both revised OpenSpec changes passed strict validation.
 
 # Initial verification report (historical)
 

@@ -39,7 +39,8 @@ taimux ls --format json
 taimux attach dev
 
 # Attach in read-only, size-locked WATCH mode with status HUD and Ctrl+K emergency kill switch
-# Ctrl+K terminates this session and its managed descendants; Ctrl+B then d only detaches.
+# Ctrl+K stops this session and its tracked processes within the backend's cleanup scope.
+# Ctrl+B then d only detaches.
 # Interactive clients keep their normal Ctrl+K behavior.
 taimux attach -w dev
 
@@ -185,7 +186,7 @@ Owner-only registry metadata lives under `/tmp/taimux-state-<uid>` (resolved to 
 
 Watchers use an internal grouped tmux session sharing the original panes, with independent prefix options and a persistent default watch key table. Those internal views are omitted from `ls` and removed when no longer needed. This keeps Ctrl+K active after Ctrl+B/Escape without changing interactive session bindings.
 
-An open lifecycle limitation remains on macOS: cleanup now retains ordinary reparented children through recorded OS session membership, but a descendant that explicitly creates a new OS session can leave that ownership scope. Universal daemon cleanup is not verified; see the active change's verification report before treating emergency termination as that stronger guarantee. Restart protected sessions created by earlier development builds to populate the new process-ownership metadata.
+Native macOS cleanup covers tracked processes in inherited OS sessions, including ordinary reparented children. A descendant that creates a new OS session outside tracked ownership is outside the termination guarantee and retains its inherited sandbox restrictions. Native Seatbelt remains the default; verified full daemon cleanup is planned as a separate opt-in container/VM mode and is currently unavailable. Restart protected sessions created by earlier development builds to populate the new process-ownership metadata.
 
 ## Development checks
 
