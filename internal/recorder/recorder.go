@@ -17,8 +17,9 @@ import (
 	"github.com/adev/taimux/internal/tmux"
 )
 
-// SessionMeta stores session metadata in `<output_dir>/<session>/meta.json`.
+// SessionMeta stores metadata in `<output_dir>/runs/<run_id>/meta.json`.
 type SessionMeta struct {
+	RunID       string `json:"run_id,omitempty"`
 	Session     string `json:"session"`
 	Cols        int    `json:"cols"`
 	Rows        int    `json:"rows"`
@@ -41,60 +42,10 @@ type Event struct {
 
 // Recorder manages the flight recording directory for a single taimux session.
 type Recorder struct {
-	Dir  string
-	Meta SessionMeta
-	mu   sync.Mutex
-}
-
-// ResolveSessionDir returns the recording directory path for a session name.
-func ResolveSessionDir(baseDir, workDir, session string) string {
-	out := strings.TrimSpace(baseDir)
-	if out == "" {
-		out = ".taimux/recordings"
-	}
-	if !filepath.IsAbs(out) && workDir != "" {
-		out = filepath.Join(workDir, out)
-	}
-	return filepath.Join(out, session)
-}
-
-// InitSession creates (or resets) `<baseDir>/<session>/` with `meta.json`, `events.jsonl`, and `frames/`.
-func InitSession(sessionDir string, session string, cols, rows int) (*Recorder, error) {
-	if strings.TrimSpace(session) == "" {
-		return nil, fmt.Errorf("session name cannot be empty")
-	}
-	if err := os.RemoveAll(sessionDir); err != nil {
-		return nil, fmt.Errorf("clear existing recording dir %s: %w", sessionDir, err)
-	}
-	framesDir := filepath.Join(sessionDir, "frames")
-	if err := os.MkdirAll(framesDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create recording frames dir %s: %w", framesDir, err)
-	}
-
-	now := time.Now().UTC()
-	meta := SessionMeta{
-		Session:     session,
-		Cols:        cols,
-		Rows:        rows,
-		StartedAt:   now.Format(time.RFC3339Nano),
-		StartUnixMs: now.UnixMilli(),
-	}
-	metaBytes, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(sessionDir, "meta.json"), metaBytes, 0o644); err != nil {
-		return nil, fmt.Errorf("write meta.json: %w", err)
-	}
-	eventsPath := filepath.Join(sessionDir, "events.jsonl")
-	if err := os.WriteFile(eventsPath, nil, 0o644); err != nil {
-		return nil, fmt.Errorf("create events.jsonl: %w", err)
-	}
-
-	return &Recorder{
-		Dir:  sessionDir,
-		Meta: meta,
-	}, nil
+	Dir      string
+	Meta     SessionMeta
+	mu       sync.Mutex
+	readOnly bool
 }
 
 // OpenSession opens an existing recording directory if `meta.json` exists.
@@ -138,6 +89,9 @@ func (r *Recorder) RecordSnapshot(
 	snap *tmux.CaptureResult,
 	shotCfg config.ScreenshotConfig,
 ) (*Event, error) {
+	if r.readOnly {
+		return nil, fmt.Errorf("historical recording is read-only")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

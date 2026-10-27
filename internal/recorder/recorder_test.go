@@ -16,7 +16,7 @@ import (
 
 func TestRecorderInitEventsAndDifferentialFrames(t *testing.T) {
 	tmp := t.TempDir()
-	recDir := ResolveSessionDir(tmp, "", "dev")
+	recDir := ResolveOutputDir(tmp, "")
 
 	rec, err := InitSession(recDir, "dev", 120, 36)
 	if err != nil {
@@ -64,7 +64,7 @@ func TestRecorderInitEventsAndDifferentialFrames(t *testing.T) {
 
 	// 3. Wait 40ms, then record changed frame and exec event via reopened session
 	time.Sleep(40 * time.Millisecond)
-	reopened, err := OpenSession(recDir)
+	reopened, err := OpenSession(rec.Dir)
 	if err != nil {
 		t.Fatalf("OpenSession failed: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestRecorderInitEventsAndDifferentialFrames(t *testing.T) {
 	}
 
 	// Verify only 2 PNG files exist in frames/
-	entries, err := os.ReadDir(filepath.Join(recDir, "frames"))
+	entries, err := os.ReadDir(filepath.Join(rec.Dir, "frames"))
 	if err != nil {
 		t.Fatalf("ReadDir frames failed: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestRecorderInitEventsAndDifferentialFrames(t *testing.T) {
 
 func TestRunSamplerDifferentialAndTimingAccuracy(t *testing.T) {
 	tmp := t.TempDir()
-	recDir := ResolveSessionDir(tmp, "", "sampler-test")
+	recDir := ResolveOutputDir(tmp, "")
 	rec, err := InitSession(recDir, "sampler-test", 80, 24)
 	if err != nil {
 		t.Fatalf("InitSession failed: %v", err)
@@ -191,7 +191,7 @@ func TestRunSamplerDifferentialAndTimingAccuracy(t *testing.T) {
 		t.Fatalf("expected step 3 elapsed_ms to be >= 70ms after step 2, got delta=%dms (events=%+v)", delta23, events)
 	}
 
-	entries, err := os.ReadDir(filepath.Join(recDir, "frames"))
+	entries, err := os.ReadDir(filepath.Join(rec.Dir, "frames"))
 	if err != nil {
 		t.Fatalf("ReadDir frames failed: %v", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type htmlReplayPayload struct {
@@ -19,6 +20,7 @@ type htmlReplayPayload struct {
 // GenerateHTMLReplay builds a self-contained HTML player at outputPath embedding the
 // session's `events.jsonl` timeline and base64-encoded PNG frames with real-time
 // `elapsed_ms` delta scheduling, `1x`/`2x`/`4x` speed controls, and idle-pause capping.
+// An empty outputPath creates a unique owner-only file outside the recording.
 func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 	if rec == nil {
 		return "", fmt.Errorf("recorder cannot be nil")
@@ -56,13 +58,6 @@ func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 		return "", fmt.Errorf("encode replay payload: %w", err)
 	}
 
-	if outputPath == "" {
-		outputPath = filepath.Join(rec.Dir, "replay.html")
-	}
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return "", fmt.Errorf("create output directory: %w", err)
-	}
-
 	tmpl, err := template.New("replay").Parse(replayHTMLTemplate)
 	if err != nil {
 		return "", fmt.Errorf("parse replay template: %w", err)
@@ -84,10 +79,47 @@ func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 		return "", fmt.Errorf("render replay template: %w", err)
 	}
 
+	if outputPath == "" {
+		return writeDefaultReplay(rec.Dir, out.Bytes())
+	}
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		return "", fmt.Errorf("create output directory: %w", err)
+	}
 	if err := os.WriteFile(outputPath, out.Bytes(), 0o644); err != nil {
 		return "", fmt.Errorf("write %s: %w", outputPath, err)
 	}
 	return outputPath, nil
+}
+
+func writeDefaultReplay(recordingDir string, data []byte) (string, error) {
+	outputDir, err := canonicalRoot(os.TempDir())
+	if err != nil {
+		return "", err
+	}
+	sourceDir, err := canonicalRoot(recordingDir)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(sourceDir, outputDir)
+	if err != nil {
+		return "", err
+	}
+	if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("temporary export directory is inside the recording; specify an external --html path")
+	}
+	f, err := os.CreateTemp(outputDir, "taimux-replay-*.html")
+	if err != nil {
+		return "", fmt.Errorf("create replay export: %w", err)
+	}
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil {
+		return "", fmt.Errorf("write replay export: %w", err)
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("close replay export: %w", closeErr)
+	}
+	return f.Name(), nil
 }
 
 const replayHTMLTemplate = `<!DOCTYPE html>

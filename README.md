@@ -91,7 +91,29 @@ taimux log dev --format json
 
 # Export a self-contained HTML replay player with real-time elapsed_ms delta scheduling (1x/2x/4x)
 taimux replay dev --html /tmp/dev-replay.html
+
+# Or generate a unique export in the OS temporary directory and print its path
+taimux replay dev
 ```
+
+Each recorded start creates a new directory at
+`<output_dir>/runs/<run_id>/` (default: `.taimux/recordings/runs/<run_id>/`),
+containing `meta.json`, `events.jsonl`, and `frames/`. Session names are metadata;
+reusing a name preserves previous recordings. Recordings are retained until you
+remove them explicitly, so plan for disk usage during long recording sessions.
+
+`log` and `replay` use the active session's assigned recording when available;
+otherwise they find the latest recording for that name. Use
+`--record-dir <output_dir>` when looking up history in a custom root.
+Legacy `<output_dir>/<name>/` recordings
+remain readable for simple session names; new sessions never reuse them.
+
+Without `--html`, replay creates an owner-only `taimux-replay-*.html` file in the
+OS temporary directory and prints its path. Each export gets a new file; the
+source recording and earlier exports are preserved. If the temporary directory
+is inside the recording, select an external destination with `--html` instead.
+An explicit `--html <path>` writes to that destination and replaces an existing
+file there.
 
 ## Model Context Protocol (MCP) Server (`taimux mcp`)
 

@@ -102,8 +102,9 @@ func TestFourStageFontPipelineAndGlyphCache(t *testing.T) {
 	}
 
 	// Verify Italic styling produces a distinct sheared glyph mask
-	maskReg, _ := p.ResolveStyledGlyph('I', false, false)
-	maskItal, _ := p.ResolveStyledGlyph('I', false, true)
+	// Pin the font so local font discovery cannot change this assertion.
+	maskReg, _ := headlessPipeline.ResolveStyledGlyph('I', false, false)
+	maskItal, _ := headlessPipeline.ResolveStyledGlyph('I', false, true)
 	if maskReg == maskItal {
 		t.Fatalf("expected italic glyph mask to differ from regular glyph mask")
 	}
@@ -118,5 +119,8 @@ func TestFourStageFontPipelineAndGlyphCache(t *testing.T) {
 	}
 	if diffPixels == 0 {
 		t.Fatalf("expected italic shear transform to shift pixels compared to regular glyph")
+	}
+	if cached, _ := headlessPipeline.ResolveStyledGlyph('I', false, true); cached != maskItal {
+		t.Fatal("expected repeated italic lookup to return its cached mask")
 	}
 }

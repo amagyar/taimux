@@ -166,12 +166,15 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			if cfg.Recording.Enabled {
-				recDir := recorder.ResolveSessionDir(cfg.Recording.OutputDir, workDir, info.Name)
-				rec, err := recorder.InitSession(recDir, info.Name, info.Cols, info.Rows)
+				recRoot := recorder.ResolveOutputDir(cfg.Recording.OutputDir, workDir)
+				rec, err := recorder.InitSession(recRoot, info.Name, info.Cols, info.Rows)
 				if err != nil {
-					return err
+					return fmt.Errorf("session %q started, but recording initialization failed: %w", info.Name, err)
 				}
-				_ = client.SetSessionOption(cmd.Context(), info.Name, "@taimux_record_dir", recDir)
+				recDir := rec.Dir
+				if err := client.SetSessionOption(cmd.Context(), info.Name, "@taimux_record_dir", recDir); err != nil {
+					return fmt.Errorf("session %q started, but recording directory could not be assigned: %w", info.Name, err)
+				}
 				snap, _ := client.Capture(cmd.Context(), tmux.CaptureOptions{
 					Session:     info.Name,
 					IncludeANSI: true,
@@ -347,7 +350,7 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 			session := args[0]
 			command := args[1]
 
-			cfg, wd, err := loadConfig(rootOpts, config.Overrides{})
+			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
 			if err != nil {
 				return err
 			}
@@ -364,7 +367,7 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 				KillOnTimeout: killOnTimeout,
 			})
 			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "exec", command, &res.ExitCode, time.Since(start).Milliseconds(), nil)
+				maybeRecordAction(cmd.Context(), client, cfg, session, "exec", command, &res.ExitCode, time.Since(start).Milliseconds(), nil)
 			}
 
 			if strings.EqualFold(format, "json") && res != nil {
@@ -421,7 +424,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 			if cmd.Flags().Changed("ruler") {
 				overrides.Ruler = &ruler
 			}
-			cfg, wd, err := loadConfig(rootOpts, overrides)
+			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
 				return err
 			}
@@ -443,7 +446,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				Styles:     styles,
 			})
 			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "send", strings.Join(keys, " "), nil, time.Since(start).Milliseconds(), res)
+				maybeRecordAction(cmd.Context(), client, cfg, session, "send", strings.Join(keys, " "), nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && sendErr == nil {
@@ -532,7 +535,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 			if cmd.Flags().Changed("ruler") {
 				overrides.Ruler = &ruler
 			}
-			cfg, wd, err := loadConfig(rootOpts, overrides)
+			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
 				return err
 			}
@@ -558,7 +561,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				Styles:     styles,
 			})
 			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, wd, session, string(action), fmt.Sprintf("%s (%d,%d)", action, col, row), nil, time.Since(start).Milliseconds(), res)
+				maybeRecordAction(cmd.Context(), client, cfg, session, string(action), fmt.Sprintf("%s (%d,%d)", action, col, row), nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && mouseErr == nil {
@@ -625,7 +628,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 			if cmd.Flags().Changed("ruler") {
 				overrides.Ruler = &ruler
 			}
-			cfg, wd, err := loadConfig(rootOpts, overrides)
+			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
 				return err
 			}
@@ -650,7 +653,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 				Styles:          styles,
 			})
 			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "scroll", fmt.Sprintf("scroll %s (%d,%d) x%d", dir, col, row, lines), nil, time.Since(start).Milliseconds(), res)
+				maybeRecordAction(cmd.Context(), client, cfg, session, "scroll", fmt.Sprintf("scroll %s (%d,%d) x%d", dir, col, row, lines), nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && scrollErr == nil {
@@ -706,7 +709,7 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 			if cmd.Flags().Changed("ruler") {
 				overrides.Ruler = &ruler
 			}
-			cfg, wd, err := loadConfig(rootOpts, overrides)
+			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
 				return err
 			}
@@ -731,7 +734,7 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 				if waitDur > 0 {
 					summary = fmt.Sprintf("wait %s (--for %s)", session, waitDur)
 				}
-				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "wait", summary, nil, time.Since(start).Milliseconds(), res)
+				maybeRecordAction(cmd.Context(), client, cfg, session, "wait", summary, nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && waitErr == nil {
@@ -786,7 +789,7 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 			if cmd.Flags().Changed("ruler") {
 				overrides.Ruler = &ruler
 			}
-			cfg, wd, err := loadConfig(rootOpts, overrides)
+			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
 				return err
 			}
@@ -807,7 +810,7 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				Styles:      styles,
 			})
 			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, wd, session, "capture", "capture "+session, nil, time.Since(start).Milliseconds(), res)
+				maybeRecordAction(cmd.Context(), client, cfg, session, "capture", "capture "+session, nil, time.Since(start).Milliseconds(), res)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && capErr == nil {
@@ -1011,7 +1014,6 @@ func maybeRecordAction(
 	ctx context.Context,
 	client *tmux.Client,
 	cfg config.Config,
-	workDir string,
 	session string,
 	eventType string,
 	summary string,
@@ -1021,7 +1023,7 @@ func maybeRecordAction(
 ) {
 	recDir := client.GetSessionOption(ctx, session, "@taimux_record_dir")
 	if recDir == "" {
-		recDir = recorder.ResolveSessionDir(cfg.Recording.OutputDir, workDir, session)
+		return
 	}
 	rec, err := recorder.OpenSession(recDir)
 	if err != nil {
@@ -1095,10 +1097,13 @@ func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, reco
 			recDir = client.GetSessionOption(ctx, session, "@taimux_record_dir")
 		}
 	}
-	if recDir == "" {
-		recDir = recorder.ResolveSessionDir(cfg.Recording.OutputDir, wd, session)
+	var rec *recorder.Recorder
+	if recDir != "" {
+		rec, err = recorder.OpenSession(recDir)
+	} else {
+		recDir = recorder.ResolveOutputDir(cfg.Recording.OutputDir, wd)
+		rec, err = recorder.FindSession(recDir, session)
 	}
-	rec, err := recorder.OpenSession(recDir)
 	if err != nil {
 		return nil, fmt.Errorf("no recording found for session %q at %s: %w", session, recDir, err)
 	}
@@ -1187,7 +1192,7 @@ func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&htmlPath, "html", "", "Output file path for the standalone HTML replay player")
+	cmd.Flags().StringVar(&htmlPath, "html", "", "Output file path for the standalone HTML replay player (default: unique temporary file)")
 	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd

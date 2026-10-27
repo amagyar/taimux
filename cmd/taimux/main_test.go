@@ -384,10 +384,9 @@ func TestCLIFlightRecorderStartExecSendAndDifferentialFrames(t *testing.T) {
 		t.Fatalf("exec failed: %v (%s)", err, stderr)
 	}
 
-	recSessionDir := filepath.Join(recBaseDir, "rec-dev")
-	rec, err := recorder.OpenSession(recSessionDir)
+	rec, err := recorder.FindSession(recBaseDir, "rec-dev")
 	if err != nil {
-		t.Fatalf("OpenSession failed: %v", err)
+		t.Fatalf("FindSession failed: %v", err)
 	}
 	events, err := rec.ReadEvents()
 	if err != nil {
@@ -478,9 +477,9 @@ func TestCLIWaitStylesScrollbackRegionScaleAndScreenshotPath(t *testing.T) {
 	if _, stderr, err := executeCLI("--socket", socket, "wait", "erg", "--for", "100ms"); err != nil {
 		t.Fatalf("wait --for 100ms failed: %v (%s)", err, stderr)
 	}
-	rec, err := recorder.OpenSession(filepath.Join(recBaseDir, "erg"))
+	rec, err := recorder.FindSession(recBaseDir, "erg")
 	if err != nil {
-		t.Fatalf("OpenSession failed: %v", err)
+		t.Fatalf("FindSession failed: %v", err)
 	}
 	events, _ := rec.ReadEvents()
 	foundWait := false
