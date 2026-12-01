@@ -115,7 +115,7 @@ func TestWaitForNewNonBlankSettleScrollbackStylesAndWait(t *testing.T) {
 	// 1. Seed initial "And now?" prompt on screen
 	if _, err := client.Send(ctx, SendOptions{
 		Session: "chat",
-		Keys:    []string{"-l", "printf 'Answer 1\\nAnd now?\\n'"},
+		Text:    literalText("printf 'Answer 1\\nAnd now?\\n'"),
 		Enter:   true,
 		WaitFor: "^And now\\?$",
 		Timeout: 3 * time.Second,
@@ -128,7 +128,7 @@ func TestWaitForNewNonBlankSettleScrollbackStylesAndWait(t *testing.T) {
 	start := time.Now()
 	resNew, err := client.Send(ctx, SendOptions{
 		Session:    "chat",
-		Keys:       []string{"-l", "sleep 0.15; printf 'Answer 2\\nAnd now?\\n'"},
+		Text:       literalText("sleep 0.15; printf 'Answer 2\\nAnd now?\\n'"),
 		Enter:      true,
 		WaitForNew: "^And now\\?$",
 		Timeout:    3 * time.Second,
@@ -205,3 +205,5 @@ func TestWaitForNewNonBlankSettleScrollbackStylesAndWait(t *testing.T) {
 		t.Fatalf("expected Wait(100ms) to pause at least 90ms")
 	}
 }
+
+func literalText(text string) *string { return &text }

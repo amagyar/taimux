@@ -34,6 +34,6 @@ jobs:
       - name: Test native behavior and security boundary
         run: go test ./...
       - name: Check concurrency
-        run: go test -race ./internal/tmux ./internal/mcp ./internal/recorder
+        run: go test -race ./internal/app ./internal/tmux ./internal/mcp ./internal/recorder ./cmd/taimux
       - name: Vet
         run: go vet ./...

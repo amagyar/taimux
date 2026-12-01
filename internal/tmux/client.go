@@ -267,6 +267,13 @@ func (c *Client) sendKeys(ctx context.Context, session string, keyArgs ...string
 		args = append(args, "-c", writableClient)
 	}
 	args = append(args, "-t", targetPane)
+	if len(keyArgs) > 0 && keyArgs[0] == "-l" {
+		args = append(args, "-l")
+		keyArgs = keyArgs[1:]
+	}
+	if len(keyArgs) == 0 || keyArgs[0] != "--" {
+		args = append(args, "--")
+	}
 	args = append(args, keyArgs...)
 	_, stderr, err := c.run(ctx, false, args...)
 	return stderr, err

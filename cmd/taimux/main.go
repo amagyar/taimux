@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/adev/taimux/internal/app"
 	"github.com/adev/taimux/internal/config"
 	"github.com/adev/taimux/internal/mcp"
 	"github.com/adev/taimux/internal/recorder"
@@ -60,6 +61,7 @@ func newRootCmd() *cobra.Command {
 		newAttachCmd(&opts),
 		newDoctorCmd(&opts),
 		newExecCmd(&opts),
+		newJobCmd(&opts),
 		newSendCmd(&opts),
 		newClickCmd(&opts),
 		newScrollCmd(&opts),
@@ -153,7 +155,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			policy := sandbox.PolicyFromConfig(cfg.Sandbox, workDir)
-			info, err := client.Start(cmd.Context(), tmux.StartOptions{
+			info, err := app.New(client, cfg.Runtime.MaxOutputBytes).Start(cmd.Context(), tmux.StartOptions{
 				Name:          name,
 				Cols:          cfg.Viewport.Cols,
 				Rows:          cfg.Viewport.Rows,
@@ -235,7 +237,7 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sessions, err := client.List(cmd.Context())
+			sessions, err := app.New(client, cfg.Runtime.MaxOutputBytes).List(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -285,7 +287,7 @@ func newKillCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			if all {
-				if err := client.KillAll(cmd.Context()); err != nil {
+				if err := app.New(client, cfg.Runtime.MaxOutputBytes).KillAll(cmd.Context()); err != nil {
 					return err
 				}
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), "Killed all taimux sessions.")
@@ -293,7 +295,7 @@ func newKillCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			name := args[0]
-			if err := client.Kill(cmd.Context(), name); err != nil {
+			if err := app.New(client, cfg.Runtime.MaxOutputBytes).Kill(cmd.Context(), name); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Killed session %q.\n", name)
@@ -360,7 +362,7 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			start := time.Now()
-			res, execErr := client.Exec(cmd.Context(), tmux.ExecOptions{
+			res, execErr := app.New(client, cfg.Runtime.MaxOutputBytes).Exec(cmd.Context(), tmux.ExecOptions{
 				Session:       session,
 				Command:       command,
 				Timeout:       timeout,
@@ -370,11 +372,23 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 				maybeRecordAction(cmd.Context(), client, cfg, session, "exec", command, &res.ExitCode, time.Since(start).Milliseconds(), nil)
 			}
 
+			if strings.EqualFold(format, "json") && res == nil && execErr != nil {
+				var appErr *app.Error
+				if errors.As(execErr, &appErr) {
+					_ = json.NewEncoder(cmd.OutOrStdout()).Encode(appErr)
+				}
+			}
 			if strings.EqualFold(format, "json") && res != nil {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
 				_ = enc.Encode(res)
-				return execErr
+				if execErr != nil {
+					return execErr
+				}
+				if res.ExitCode != 0 {
+					return &ExitCodeError{Code: res.ExitCode}
+				}
+				return nil
 			}
 
 			if res != nil && res.Output != "" {
@@ -399,6 +413,8 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		enter      bool
+		text       string
+		jobID      string
 		settle     time.Duration
 		waitFor    string
 		waitForNew string
@@ -415,10 +431,24 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "send <name> <keys...>",
 		Short: "Send keystrokes to a TUI/REPL session and optionally wait for settle or regex match",
-		Args:  cobra.MinimumNArgs(2),
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[0]
 			keys := args[1:]
+			var literal *string
+			if cmd.Flags().Changed("text") {
+				if len(keys) > 0 {
+					err := &app.Error{Code: "invalid_argument", Message: "text: supply exactly one of text or keys"}
+					outputApplicationError(cmd, format, err)
+					return err
+				}
+				literal = &text
+				keys = nil
+			} else if len(keys) == 0 {
+				err := &app.Error{Code: "invalid_argument", Message: "text: supply exactly one of text or keys"}
+				outputApplicationError(cmd, format, err)
+				return err
+			}
 
 			var overrides config.Overrides
 			if cmd.Flags().Changed("ruler") {
@@ -433,10 +463,17 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			if err := validateCLIScreenshot(cmd, client, cfg, session, screenshot, region, scale, ruler); err != nil {
+				outputApplicationError(cmd, format, err)
+				return err
+			}
+
 			start := time.Now()
-			res, sendErr := client.Send(cmd.Context(), tmux.SendOptions{
+			res, sendErr := app.New(client, cfg.Runtime.MaxOutputBytes).Send(cmd.Context(), tmux.SendOptions{
 				Session:    session,
 				Keys:       keys,
+				Text:       literal,
+				JobID:      jobID,
 				Enter:      enter,
 				Settle:     settle,
 				WaitFor:    waitFor,
@@ -453,6 +490,9 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 					sendErr = err
 				}
 			}
+			if res == nil {
+				outputApplicationError(cmd, format, sendErr)
+			}
 			if err := outputCaptureResult(cmd, res, format); err != nil && sendErr == nil {
 				sendErr = err
 			}
@@ -460,6 +500,8 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 		},
 	}
 
+	cmd.Flags().StringVar(&text, "text", "", "Send literal text, mutually exclusive with named keys")
+	cmd.Flags().StringVar(&jobID, "job-id", "", "Explicitly associate input with the owning running job")
 	cmd.Flags().BoolVar(&enter, "enter", false, "Append Enter keystroke after sending keys")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
@@ -477,6 +519,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 
 func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
+		jobID      string
 		button     string
 		double     bool
 		dragTo     string
@@ -544,8 +587,14 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			if err := validateCLIScreenshot(cmd, client, cfg, session, screenshot, region, scale, ruler); err != nil {
+				outputApplicationError(cmd, format, err)
+				return err
+			}
+
 			start := time.Now()
-			res, mouseErr := client.Mouse(cmd.Context(), tmux.MouseOptions{
+			res, mouseErr := app.New(client, cfg.Runtime.MaxOutputBytes).Mouse(cmd.Context(), tmux.MouseOptions{
+				JobID:      jobID,
 				Session:    session,
 				Action:     action,
 				Button:     tmux.MouseButton(button),
@@ -568,6 +617,9 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 					mouseErr = err
 				}
 			}
+			if res == nil {
+				outputApplicationError(cmd, format, mouseErr)
+			}
 			if err := outputCaptureResult(cmd, res, format); err != nil && mouseErr == nil {
 				mouseErr = err
 			}
@@ -575,6 +627,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 		},
 	}
 
+	cmd.Flags().StringVar(&jobID, "job-id", "", "Explicitly associate mouse input with the owning job")
 	cmd.Flags().StringVar(&button, "button", "left", "Mouse button to press (left, middle, right)")
 	cmd.Flags().BoolVar(&double, "double", false, "Perform a double-click at (col, row)")
 	cmd.Flags().StringVar(&dragTo, "drag-to", "", "Drag to destination coordinates formatted as <col>,<row>")
@@ -594,6 +647,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 
 func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
+		jobID      string
 		lines      int
 		settle     time.Duration
 		waitFor    string
@@ -637,8 +691,14 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			if err := validateCLIScreenshot(cmd, client, cfg, session, screenshot, region, scale, ruler); err != nil {
+				outputApplicationError(cmd, format, err)
+				return err
+			}
+
 			start := time.Now()
-			res, scrollErr := client.Mouse(cmd.Context(), tmux.MouseOptions{
+			res, scrollErr := app.New(client, cfg.Runtime.MaxOutputBytes).Mouse(cmd.Context(), tmux.MouseOptions{
+				JobID:           jobID,
 				Session:         session,
 				Action:          tmux.MouseActionScroll,
 				Col:             col,
@@ -660,6 +720,9 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 					scrollErr = err
 				}
 			}
+			if res == nil {
+				outputApplicationError(cmd, format, scrollErr)
+			}
 			if err := outputCaptureResult(cmd, res, format); err != nil && scrollErr == nil {
 				scrollErr = err
 			}
@@ -667,6 +730,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 		},
 	}
 
+	cmd.Flags().StringVar(&jobID, "job-id", "", "Explicitly associate mouse input with the owning job")
 	cmd.Flags().IntVar(&lines, "lines", 3, "Number of scroll wheel ticks to send")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
@@ -718,8 +782,13 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			if err := validateCLIScreenshot(cmd, client, cfg, session, screenshot, region, scale, ruler); err != nil {
+				outputApplicationError(cmd, format, err)
+				return err
+			}
+
 			start := time.Now()
-			res, waitErr := client.Wait(cmd.Context(), tmux.WaitOptions{
+			res, waitErr := app.New(client, cfg.Runtime.MaxOutputBytes).Wait(cmd.Context(), tmux.WaitOptions{
 				Session:    session,
 				For:        waitDur,
 				Settle:     settle,
@@ -740,6 +809,9 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && waitErr == nil {
 					waitErr = err
 				}
+			}
+			if res == nil {
+				outputApplicationError(cmd, format, waitErr)
 			}
 			if err := outputCaptureResult(cmd, res, format); err != nil && waitErr == nil {
 				waitErr = err
@@ -798,8 +870,13 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			if err := validateCLIScreenshot(cmd, client, cfg, session, screenshot, region, scale, ruler); err != nil {
+				outputApplicationError(cmd, format, err)
+				return err
+			}
+
 			start := time.Now()
-			res, capErr := client.Capture(cmd.Context(), tmux.CaptureOptions{
+			res, capErr := app.New(client, cfg.Runtime.MaxOutputBytes).Capture(cmd.Context(), tmux.CaptureOptions{
 				Session:     session,
 				IncludeANSI: screenshot != "" || styles,
 				Settle:      settle,
@@ -816,6 +893,9 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && capErr == nil {
 					capErr = err
 				}
+			}
+			if res == nil {
+				outputApplicationError(cmd, format, capErr)
 			}
 			if err := outputCaptureResult(cmd, res, format); err != nil && capErr == nil {
 				capErr = err
@@ -841,6 +921,9 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 var screenshotHook func(cfg config.Config, res *tmux.CaptureResult, targetPath string) (string, error)
 
 func maybeRenderScreenshot(cfg config.Config, res *tmux.CaptureResult, screenshotArg string, regionSpec string, scale float64) error {
+	if err := app.ValidateScreenshot(regionSpec, scale, cfg.Screenshot.FontSize, res.Cols, res.Rows, cfg.Screenshot.Ruler); err != nil {
+		return err
+	}
 	if screenshotHook != nil {
 		outPath, err := screenshotHook(cfg, res, screenshotArg)
 		if err != nil {
@@ -883,6 +966,30 @@ func maybeRenderScreenshot(cfg config.Config, res *tmux.CaptureResult, screensho
 	}
 	res.ScreenshotPath = outPath
 	return nil
+}
+
+func validateCLIScreenshot(cmd *cobra.Command, client *tmux.Client, cfg config.Config, session, screenshot, region string, scale float64, ruler bool) error {
+	if screenshot == "" && !cmd.Flags().Changed("region") && !cmd.Flags().Changed("scale") {
+		return nil
+	}
+	if cmd.Flags().Changed("scale") && scale == 0 {
+		return &app.Error{Code: "invalid_argument", Message: "scale: must be greater than 0"}
+	}
+	info, err := app.New(client).Session(cmd.Context(), session)
+	if err != nil {
+		return err
+	}
+	return app.ValidateScreenshot(region, scale, cfg.Screenshot.FontSize, info.Cols, info.Rows, cfg.Screenshot.Ruler || ruler)
+}
+
+func outputApplicationError(cmd *cobra.Command, format string, err error) {
+	if !strings.EqualFold(format, "json") || err == nil {
+		return
+	}
+	var appErr *app.Error
+	if errors.As(err, &appErr) {
+		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(appErr)
+	}
 }
 
 func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format string) error {
@@ -964,7 +1071,7 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sessions, err := client.List(cmd.Context())
+			sessions, err := app.New(client, cfg.Runtime.MaxOutputBytes).List(cmd.Context())
 			if err != nil {
 				return fmt.Errorf("inspect namespace registry: %w", err)
 			}
@@ -1256,7 +1363,7 @@ func newWatchKillCmd(opts *rootOptions) *cobra.Command {
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 		defer cancel()
-		return c.EmergencyKill(ctx, name, identity, server)
+		return app.New(c).EmergencyKill(ctx, name, identity, server)
 	}}
 	cmd.Flags().StringVar(&name, "session", "", "Exact registered session name")
 	cmd.Flags().StringVar(&identity, "identity", "", "Immutable session identity")

@@ -63,6 +63,11 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 		"taimux_mouse",
 		"taimux_wait",
 		"taimux_capture",
+		"taimux_job_submit",
+		"taimux_job_status",
+		"taimux_job_output",
+		"taimux_job_wait",
+		"taimux_job_cancel",
 	} {
 		if !strings.Contains(lines[1], wantTool) {
 			t.Errorf("expected tools/list response to contain %q, got: %s", wantTool, lines[1])

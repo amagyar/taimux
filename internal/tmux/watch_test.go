@@ -204,7 +204,7 @@ func TestReadOnlyWatcherAllowsExecSendAndMouseWhileIgnoringWatcherKeys(t *testin
 	// 4. Verify Send with Enter: true and with C-c succeeds while read-only watcher is attached
 	sendSnap, err := client.Send(ctx, SendOptions{
 		Session: "lab",
-		Keys:    []string{"-l", "echo SEND_OK_WHILE_WATCHING"},
+		Text:    literalText("echo SEND_OK_WHILE_WATCHING"),
 		Enter:   true,
 		WaitFor: "SEND_OK_WHILE_WATCHING",
 		Timeout: 3 * time.Second,
@@ -228,7 +228,7 @@ func TestReadOnlyWatcherAllowsExecSendAndMouseWhileIgnoringWatcherKeys(t *testin
 	// 5. Verify Mouse (click) succeeds and reaches the pane while read-only watcher is attached
 	if _, err := client.Send(ctx, SendOptions{
 		Session: "lab",
-		Keys:    []string{"-l", "stty -icanon -echo min 1 time 0; printf 'MOUSE_WATCH_READY\\n'; cat -u -v"},
+		Text:    literalText("stty -icanon -echo min 1 time 0; printf 'MOUSE_WATCH_READY\\n'; cat -u -v"),
 		Enter:   true,
 		WaitFor: "MOUSE_WATCH_READY",
 		Timeout: 3 * time.Second,

@@ -16,6 +16,8 @@ import (
 type SendOptions struct {
 	Session    string
 	Keys       []string
+	Text       *string
+	JobID      string
 	Enter      bool
 	Settle     time.Duration
 	WaitFor    string
@@ -96,8 +98,15 @@ func (c *Client) Send(ctx context.Context, opts SendOptions) (*CaptureResult, er
 		}
 	}
 
-	if len(opts.Keys) > 0 {
-		if stderr, err := c.sendKeys(ctx, session, opts.Keys...); err != nil {
+	if opts.Text != nil && len(opts.Keys) > 0 {
+		return nil, fmt.Errorf("text and keys are mutually exclusive")
+	}
+	if opts.Text != nil {
+		if stderr, err := c.sendKeys(ctx, session, "-l", "--", *opts.Text); err != nil {
+			return nil, fmt.Errorf("tmux literal text failed: %w (%s)", err, stderr)
+		}
+	} else if len(opts.Keys) > 0 {
+		if stderr, err := c.sendKeys(ctx, session, append([]string{"--"}, opts.Keys...)...); err != nil {
 			return nil, fmt.Errorf("tmux send-keys failed: %w (%s)", err, strings.TrimSpace(stderr))
 		}
 	}

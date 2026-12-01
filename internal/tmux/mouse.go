@@ -38,6 +38,7 @@ const (
 // MouseOptions configures an SGR 1006 coordinate-based mouse action and post-action waiting.
 type MouseOptions struct {
 	Session         string
+	JobID           string
 	Action          MouseAction
 	Button          MouseButton
 	Col             int
@@ -76,6 +77,9 @@ func ValidateMouseBounds(opts MouseOptions, cols, rows int) error {
 // FormatSGRMouseSequences encodes 0-based ruler coordinates into 1-based SGR 1006
 // CSI mouse escape sequences (\x1b[<Cb;Cx;CyM for press/motion/wheel, \x1b[<Cb;Cx;Cym for release).
 func FormatSGRMouseSequences(opts MouseOptions) ([]string, error) {
+	if opts.ScrollLines < 0 || opts.ScrollLines > 1000 {
+		return nil, fmt.Errorf("scroll_lines must be between 0 and 1000")
+	}
 	if opts.Col < 0 || opts.Row < 0 {
 		return nil, fmt.Errorf("mouse coordinates (%d, %d) must be non-negative", opts.Col, opts.Row)
 	}

@@ -25,6 +25,7 @@ type sessionRecord struct {
 	Endpoint        string           `json:"endpoint,omitempty"`
 	PolicyVersion   int              `json:"policy_version"`
 	Protected       bool             `json:"protected"`
+	Legacy          bool             `json:"legacy,omitempty"`
 	Driver          string           `json:"driver,omitempty"`
 	Server          processIdentity  `json:"server"`
 	TmuxID          string           `json:"tmux_id"`

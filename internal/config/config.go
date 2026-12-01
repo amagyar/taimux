@@ -15,6 +15,11 @@ type Config struct {
 	Sandbox    SandboxConfig    `yaml:"sandbox"`
 	Screenshot ScreenshotConfig `yaml:"screenshot"`
 	Recording  RecordingConfig  `yaml:"recording"`
+	Runtime    RuntimeConfig    `yaml:"runtime"`
+}
+
+type RuntimeConfig struct {
+	MaxOutputBytes int64 `yaml:"max_output_bytes"`
 }
 
 // TmuxConfig configures the isolated tmux server and binary path.
@@ -105,6 +110,7 @@ func Default() Config {
 			OutputDir:  ".taimux/recordings",
 			IntervalMs: 100,
 		},
+		Runtime: RuntimeConfig{MaxOutputBytes: 256 << 20},
 	}
 }
 
@@ -136,6 +142,9 @@ func LoadFromPaths(globalConfigPath string, workDir string, overrides *Overrides
 
 	if overrides != nil {
 		cfg.ApplyOverrides(*overrides)
+	}
+	if cfg.Runtime.MaxOutputBytes < 1 || cfg.Runtime.MaxOutputBytes > 1<<40 {
+		return cfg, fmt.Errorf("runtime.max_output_bytes must be between 1 and 1099511627776")
 	}
 
 	return cfg, nil

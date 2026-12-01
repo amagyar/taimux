@@ -1,16 +1,16 @@
 package mcp
 
 import (
-	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/adev/taimux/internal/app"
 	"github.com/adev/taimux/internal/config"
 	"github.com/adev/taimux/internal/render"
 	"github.com/adev/taimux/internal/sandbox"
@@ -20,15 +20,17 @@ import (
 
 // Server implements a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
 type Server struct {
-	Config config.Config
-	Client *tmux.Client
+	Config  config.Config
+	Client  *tmux.Client
+	Service *app.Service
 }
 
 // NewServer creates a new MCP Server backed by the given Config and tmux Client.
 func NewServer(cfg config.Config, client *tmux.Client) *Server {
 	return &Server{
-		Config: cfg,
-		Client: client,
+		Config:  cfg,
+		Client:  client,
+		Service: app.New(client, cfg.Runtime.MaxOutputBytes),
 	}
 }
 
@@ -73,41 +75,6 @@ type ContentBlock struct {
 type CallToolResult struct {
 	Content []ContentBlock `json:"content"`
 	IsError bool           `json:"isError,omitempty"`
-}
-
-// Serve reads newline-delimited JSON-RPC 2.0 messages from in and writes responses to out.
-func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	scanner := bufio.NewScanner(in)
-	// Allow up to 4MB request lines
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	enc := json.NewEncoder(out)
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var req Request
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			_ = enc.Encode(Response{
-				JSONRPC: "2.0",
-				ID:      json.RawMessage("null"),
-				Error:   &RPCError{Code: -32700, Message: "parse error: " + err.Error()},
-			})
-			continue
-		}
-
-		// Notifications have no ID and expect no response.
-		if len(req.ID) == 0 {
-			continue
-		}
-
-		resp := s.HandleRequest(ctx, req)
-		if err := enc.Encode(resp); err != nil {
-			return err
-		}
-	}
-	return scanner.Err()
 }
 
 // HandleRequest processes a single JSON-RPC 2.0 request and returns its Response.
@@ -170,6 +137,9 @@ func (s *Server) HandleRequest(ctx context.Context, req Request) Response {
 }
 
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) CallToolResult {
+	if err := s.validateTool(ctx, name, rawArgs); err != nil {
+		return errorToolResult(err)
+	}
 	switch name {
 	case "taimux_start":
 		var args struct {
@@ -199,7 +169,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			cmdSlice = []string{"/bin/sh", "-c", args.Command}
 		}
 		policy := sandbox.PolicyFromConfig(s.Config.Sandbox, wd)
-		info, err := s.Client.Start(ctx, tmux.StartOptions{
+		info, err := s.Service.Start(ctx, tmux.StartOptions{
 			Name:          args.Name,
 			Cols:          cols,
 			Rows:          rows,
@@ -213,7 +183,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return jsonTextToolResult(info, false)
 
 	case "taimux_list":
-		sessions, err := s.Client.List(ctx)
+		sessions, err := s.Service.List(ctx)
 		if err != nil {
 			return errorToolResult(err)
 		}
@@ -230,16 +200,59 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			}
 		}
 		if args.All {
-			if err := s.Client.KillAll(ctx); err != nil {
+			if err := s.Service.KillAll(ctx); err != nil {
 				return errorToolResult(err)
 			}
 			return jsonTextToolResult(map[string]any{"killed": "all"}, false)
 		}
-		if err := s.Client.Kill(ctx, args.Name); err != nil {
+		if err := s.Service.Kill(ctx, args.Name); err != nil {
 			return errorToolResult(err)
 		}
 		return jsonTextToolResult(map[string]any{"killed": args.Name}, false)
 
+	case "taimux_job_submit":
+		var args struct {
+			Name    string `json:"name"`
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorToolResult(err)
+		}
+		result, err := s.Service.Submit(ctx, app.SubmitOptions{Session: args.Name, Command: args.Command})
+		if err != nil {
+			return errorToolResult(err)
+		}
+		return jsonTextToolResult(result, false)
+	case "taimux_job_status", "taimux_job_output", "taimux_job_wait", "taimux_job_cancel":
+		var args struct {
+			JobID     string `json:"job_id"`
+			Offset    int64  `json:"offset"`
+			Limit     int    `json:"limit"`
+			TimeoutMs int    `json:"timeout_ms"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorToolResult(err)
+		}
+		var result any
+		var err error
+		switch name {
+		case "taimux_job_status":
+			result, err = s.Service.Status(ctx, args.JobID)
+		case "taimux_job_output":
+			result, err = s.Service.Output(ctx, args.JobID, app.OutputOptions{Offset: args.Offset, Limit: args.Limit})
+		case "taimux_job_wait":
+			timeout := 30 * time.Second
+			if args.TimeoutMs != 0 {
+				timeout = time.Duration(args.TimeoutMs) * time.Millisecond
+			}
+			result, err = s.Service.WaitJob(ctx, args.JobID, timeout)
+		case "taimux_job_cancel":
+			result, err = s.Service.Cancel(ctx, args.JobID)
+		}
+		if err != nil {
+			return errorToolResult(err)
+		}
+		return jsonTextToolResult(result, false)
 	case "taimux_exec":
 		var args struct {
 			Name          string `json:"name"`
@@ -254,7 +267,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.TimeoutMs > 0 {
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
-		res, err := s.Client.Exec(ctx, tmux.ExecOptions{
+		res, err := s.Service.Exec(ctx, tmux.ExecOptions{
 			Session:       args.Name,
 			Command:       args.Command,
 			Timeout:       timeout,
@@ -269,6 +282,8 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var args struct {
 			Name       string   `json:"name"`
 			Keys       []string `json:"keys"`
+			Text       *string  `json:"text"`
+			JobID      string   `json:"job_id"`
 			Enter      bool     `json:"enter"`
 			SettleMs   int      `json:"settle_ms"`
 			WaitFor    string   `json:"wait_for"`
@@ -288,9 +303,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.TimeoutMs > 0 {
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
-		res, err := s.Client.Send(ctx, tmux.SendOptions{
+		res, err := s.Service.Send(ctx, tmux.SendOptions{
 			Session:    args.Name,
 			Keys:       args.Keys,
+			Text:       args.Text,
+			JobID:      args.JobID,
 			Enter:      args.Enter,
 			Settle:     time.Duration(args.SettleMs) * time.Millisecond,
 			WaitFor:    args.WaitFor,
@@ -308,6 +325,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var args struct {
 			Name            string  `json:"name"`
 			Action          string  `json:"action"`
+			JobID           string  `json:"job_id"`
 			Button          string  `json:"button"`
 			Col             int     `json:"col"`
 			Row             int     `json:"row"`
@@ -333,9 +351,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.TimeoutMs > 0 {
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
-		res, err := s.Client.Mouse(ctx, tmux.MouseOptions{
+		res, err := s.Service.Mouse(ctx, tmux.MouseOptions{
 			Session:         args.Name,
 			Action:          tmux.MouseAction(args.Action),
+			JobID:           args.JobID,
 			Button:          tmux.MouseButton(args.Button),
 			Col:             args.Col,
 			Row:             args.Row,
@@ -377,7 +396,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.TimeoutMs > 0 {
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
-		res, err := s.Client.Wait(ctx, tmux.WaitOptions{
+		res, err := s.Service.Wait(ctx, tmux.WaitOptions{
 			Session:    args.Name,
 			For:        time.Duration(args.ForMs) * time.Millisecond,
 			Settle:     time.Duration(args.SettleMs) * time.Millisecond,
@@ -413,7 +432,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.TimeoutMs > 0 {
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
-		res, err := s.Client.Capture(ctx, tmux.CaptureOptions{
+		res, err := s.Service.Capture(ctx, tmux.CaptureOptions{
 			Session:     args.Name,
 			IncludeANSI: args.Screenshot || args.Styles,
 			Settle:      time.Duration(args.SettleMs) * time.Millisecond,
@@ -445,6 +464,9 @@ func marshalJSONNoHTML(v any) []byte {
 func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreenshot bool, ruler bool, regionSpec string, scale float64, isErr bool) CallToolResult {
 	var pngBytes []byte
 	if includeScreenshot && res != nil {
+		if err := app.ValidateScreenshot(regionSpec, scale, s.Config.Screenshot.FontSize, res.Cols, res.Rows, s.Config.Screenshot.Ruler || ruler); err != nil {
+			return errorToolResult(err)
+		}
 		reg, err := render.ParseCropRegion(regionSpec)
 		if err != nil {
 			return errorToolResult(err)
@@ -515,6 +537,10 @@ func jsonTextToolResult(v any, isErr bool) CallToolResult {
 }
 
 func errorToolResult(err error) CallToolResult {
+	var appErr *app.Error
+	if errors.As(err, &appErr) {
+		return jsonTextToolResult(appErr, true)
+	}
 	return CallToolResult{
 		Content: []ContentBlock{
 			{
@@ -528,7 +554,7 @@ func errorToolResult(err error) CallToolResult {
 
 // ToolDefinitions returns the MCP tool definitions for taimux.
 func ToolDefinitions() []ToolDefinition {
-	return []ToolDefinition{
+	definitions := []ToolDefinition{
 		{
 			Name:        "taimux_start",
 			Description: "Start a new isolated taimux terminal session with locked manual viewport dimensions.",
@@ -673,4 +699,31 @@ func ToolDefinitions() []ToolDefinition {
 			},
 		},
 	}
+	for i := range definitions {
+		d := &definitions[i]
+		props := d.InputSchema["properties"].(map[string]any)
+		for _, field := range []string{"timeout_ms", "settle_ms", "for_ms"} {
+			if value, ok := props[field].(map[string]any); ok {
+				value["minimum"] = 0
+				value["maximum"] = 86400000
+			}
+		}
+		if value, ok := props["scale"].(map[string]any); ok {
+			value["exclusiveMinimum"] = 0
+			value["maximum"] = 16
+		}
+		if d.Name == "taimux_send" || d.Name == "taimux_mouse" {
+			props["job_id"] = map[string]any{"type": "string", "description": "Explicit owning job identity; required for input to a running job"}
+		}
+		if d.Name == "taimux_mouse" {
+			props["scroll_lines"].(map[string]any)["maximum"] = 1000
+		}
+		if d.Name == "taimux_send" {
+			props["text"] = map[string]any{"type": "string", "description": "Literal text; mutually exclusive with keys"}
+			d.InputSchema["required"] = []string{"name"}
+			d.InputSchema["oneOf"] = []any{map[string]any{"required": []string{"keys"}, "not": map[string]any{"required": []string{"text"}}}, map[string]any{"required": []string{"text"}, "not": map[string]any{"required": []string{"keys"}}}}
+		}
+	}
+	return append(definitions, jobToolDefinitions()...)
+
 }

@@ -79,6 +79,111 @@ taimux capture dev --screenshot /tmp/dev.png --ruler
 taimux capture dev --screenshot /tmp/dialog.png --region 10,5,40,12 --scale 2
 ```
 
+## Durable command jobs
+
+CLI and MCP share an application service and one persistent controller per
+immutable session. A private startup lock selects one controller even when
+independent clients connect together. Controllers serialize complete input
+actions; viewport waits release mutation ownership. Capture, status, cancellation,
+and session termination remain available while a job runs.
+
+`exec` submits a durable job and observes it. Both text and JSON formats return
+the command's exact nonzero process status. A timeout returns `exit_code: -1`,
+`timed_out: true`, the `job_id`, and available output; it stops observation while
+the command continues. MCP request cancellation and transport disconnection also
+stop observation without deleting the accepted job or its scripts.
+
+```bash
+# Save the returned job_id; every job operation defaults to JSON output.
+taimux job submit dev 'printf before; sleep 5; printf after'
+taimux job status '<job-id>'
+taimux job output '<job-id>' --offset 0 --limit 65536
+taimux job wait '<job-id>' --timeout 30s
+taimux job cancel '<job-id>'
+
+# Resume a timed-out synchronous request using the same job_id.
+taimux exec dev 'sleep 5; echo done' --timeout 1s --format json
+taimux job output '<job-id>' --format text
+
+# Literal text is separate from named keys; both can append Enter.
+taimux send dev --text 'Enter C-c -X' --enter
+taimux send dev Down Down Enter
+```
+
+While a job owns the pane, unrelated exec, keyboard, and mouse requests return
+`session_busy` with the owning `job_id`; they never enter a hidden terminal queue.
+Explicitly associate interactive input with that job:
+
+```bash
+taimux job submit dev 'read -r answer; printf "answer=%s\n" "$answer"'
+taimux send dev --text 'hello' --enter --job-id '<job-id>'
+taimux click dev 4 2 --job-id '<job-id>'
+```
+
+`job cancel` and `exec --kill-on-timeout` request an interrupt. Cancellation is
+confirmed only after termination or a fresh shell acknowledgement. An unresponsive
+job returns `cancellation_failed` after two seconds and remains running; ordinary
+cancellation never kills the session. Use `taimux kill <name>` for emergency
+termination of the managed session and its supported descendant scope.
+
+The initial shell adapters support idle POSIX sh/bash and zsh. Commands are sourced
+in the existing shell, preserving cwd, exports, and supported shell settings.
+Exec rejects unsupported shells and occupied TUIs before injecting a wrapper;
+use `send` for REPLs and interactive programs. Human input or shell replacement
+can invalidate the protocol; uncertain completion is `interrupted`, with a null
+exit status, and accepted commands are never automatically replayed. A shell
+`exit`, `exec`, or fatal option cannot turn missing completion into exit code zero.
+Controllers can start lazily for compatible legacy unrestricted sessions, but
+legacy sessions retain `legacy_unverified` protection rather than acquiring a
+new protection claim.
+
+Output is the ordered combined PTY stream, including terminal echo and any
+overlapping background output; stdout and stderr are not separate pipes. A
+persistent raw pane tap and independent collector retain framed command bytes
+outside tmux history. Text responses normalize PTY newlines, remove terminal
+control sequences, and replace invalid UTF-8. Use the returned `next_offset`
+for the next read: offsets and `bytes_consumed` refer to raw retained bytes,
+while `limit` bounds UTF-8 response text. A budget too small for the next whole
+Unicode character is rejected. Reads default to 64 KiB and have a 1 MiB maximum;
+`has_more`, `truncated`, `output_incomplete`, and `normalization` describe the
+result. Synchronous exec returns the first page and the same continuation fields.
+
+Stored output defaults to 256 MiB per job, configured by
+`runtime.max_output_bytes` (1 byte through 1 TiB). A hard output-limit breach
+terminates the verified pane's foreground process group with SIGKILL and reports
+`failed` / `output_limit_exceeded`, preserving partial output. If the shell itself
+is the foreground group, that guard can end the pane. This hard storage guard is
+separate from ordinary cancellation. Disk failures produce explicit storage
+errors or failed jobs rather than successful complete output. Shell adapters use
+the platform's `/bin/cat`, `/bin/mv`, `/bin/ps`, and `/bin/kill` utilities.
+
+Host-owned job metadata, raw output, lifecycle hooks, and controller logs live in
+the owner-only `/tmp/taimux-state-<uid>/agents/<namespace-hash>/<session-id>/`
+tree, which registered sandbox policies exclude from writes even with writable
+`/tmp`. Completion and script exchange for protected sessions stay inside their
+existing policy-local runtime directory. Controllers stop when their session
+ends; confirmed job results survive session termination and name reuse.
+Completed results are retained without automatic pruning. To remove retained
+results explicitly, stop the corresponding session/controller first and remove
+only that immutable session's runtime directory; keep live-job resources intact.
+
+MCP advertises the same five `taimux_job_submit/status/output/wait/cancel` operations.
+For example, a CLI-submitted ID can be resumed with
+`{"name":"taimux_job_output","arguments":{"job_id":"<job-id>","offset":0,"limit":65536}}`.
+`taimux_send` accepts either `keys` or `text`, plus `enter` and optional `job_id`.
+`taimux_mouse` accepts the same owning `job_id`. There are 16 ordinary MCP
+execution slots and four reserved status/cancel/kill slots; overload returns
+`server_busy` without an unbounded queue. Ping and `notifications/cancelled`
+remain independent of ordinary tool execution. A cancellation notification uses
+`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}`.
+EOF cancels observations and joins request workers; it leaves accepted jobs alive.
+
+Input modes, regular expressions, and numeric/render limits are validated before
+terminal actions. Observation durations are capped at 24 hours; mouse scroll
+actions at 1,000 ticks; screenshot scale at 16, font size at 128 points, and raster
+allocation at 64 megapixels. Literal mode protects tmux option parsing: use
+`--text` rather than passing tmux's `-l` flag through the named-key list.
+
 ## Opt-In Flight Recorder (`--record`, `log`, `replay`)
 
 ```bash
@@ -138,10 +243,15 @@ file there.
 | `taimux_list` | *(none)* | *(none)* | Lists active sessions on the isolated `taimux` socket. |
 | `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions. |
 | `taimux_exec` | `name`, `command` | `timeout_ms`, `kill_on_timeout` | Runs a shell command synchronously and returns isolated output + exit code. |
-| `taimux_send` | `name`, `keys` | `enter`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Injects TUI/REPL keystrokes, waits for settle/regex, and optionally returns an `image/png` block. |
-| `taimux_mouse` | `name`, `col`, `row` | `action`, `button`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Dispatches SGR 1006 coordinate mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
+| `taimux_send` | `name`, either `keys` or `text` | `enter`, `job_id`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Injects keys or literal text, waits for settle/regex, and optionally returns an `image/png` block. |
+| `taimux_mouse` | `name`, `col`, `row` | `action`, `button`, `job_id`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Dispatches SGR 1006 coordinate mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
 | `taimux_wait` | `name` | `for_ms`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Pauses for `for_ms` and/or waits for terminal settle or regex conditions. |
 | `taimux_capture` | `name` | `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Returns viewport JSON metadata (plus optional scrollback & style spans) + optional base64 `image/png` content block. |
+| `taimux_job_submit` | `name`, `command` | — | Accepts a durable command and returns its job ID. |
+| `taimux_job_status` | `job_id` | — | Returns lifecycle and nullable final exit status. |
+| `taimux_job_output` | `job_id` | `offset`, `limit` | Reads normalized UTF-8 output with raw-byte continuation offsets. |
+| `taimux_job_wait` | `job_id` | `timeout_ms` | Observes completion without owning execution. |
+| `taimux_job_cancel` | `job_id` | — | Requests interruption and verifies its result. |
 
 ## Configuration (`.taimux.yaml` / `~/.config/taimux/config.yaml`)
 
@@ -173,6 +283,9 @@ recording:
   enabled: false
   output_dir: ".taimux/recordings"
   interval_ms: 100
+
+runtime:
+  max_output_bytes: 268435456 # 256 MiB per durable job
 ```
 
 ## Protected sessions and server routing

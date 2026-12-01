@@ -1,0 +1,288 @@
+// Package app owns the transport-neutral session and job operations shared by
+// the CLI and MCP adapters. Execution always uses the registered tmux pane.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/adev/taimux/internal/tmux"
+)
+
+// Error is a stable application error shared by both transports.
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	JobID   string `json:"job_id,omitempty"`
+	State   string `json:"state,omitempty"`
+	Cause   error  `json:"-"`
+}
+
+func (e *Error) Unwrap() error { return e.Cause }
+
+func (e *Error) Error() string {
+	message := e.Code + ": " + e.Message
+	if e.JobID != "" {
+		message += " (job_id=" + e.JobID + ")"
+	}
+	return message
+}
+
+func applicationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var existing *Error
+	if errors.As(err, &existing) {
+		return existing
+	}
+	code := "session_unavailable"
+	if strings.Contains(err.Error(), "does not exist") || strings.Contains(err.Error(), "no session named") {
+		code = "session_not_found"
+	} else if strings.Contains(err.Error(), "cannot be empty") || strings.Contains(err.Error(), "invalid session name") {
+		code = "invalid_argument"
+	}
+	return &Error{Code: code, Message: err.Error()}
+}
+
+type Service struct {
+	Client      *tmux.Client
+	OutputLimit int64
+}
+
+func New(client *tmux.Client, limits ...int64) *Service {
+	s := &Service{Client: client, OutputLimit: DefaultOutputLimit}
+	if len(limits) > 0 {
+		s.OutputLimit = limits[0]
+	}
+	return s
+}
+
+func (s *Service) Session(ctx context.Context, name string) (*tmux.SessionInfo, error) {
+	info, err := s.Client.Session(ctx, name)
+	return info, applicationError(err)
+}
+
+func (s *Service) Start(ctx context.Context, opts tmux.StartOptions) (*tmux.SessionInfo, error) {
+	if opts.Cols < 0 || opts.Rows < 0 || opts.Cols > 4096 || opts.Rows > 4096 {
+		return nil, invalid("viewport", "dimensions must be between 1 and 4096 cells, or 0 for the default")
+	}
+	info, err := s.Client.Start(ctx, opts)
+	if err != nil {
+		return info, applicationError(err)
+	}
+	dir, err := runtimeDir(s.Client.Socket, info.ID)
+	if err == nil {
+		err = publishEvent(dir, info.ID, "start", "")
+	}
+	return info, err
+}
+func (s *Service) List(ctx context.Context) ([]tmux.SessionInfo, error) { return s.Client.List(ctx) }
+func (s *Service) Kill(ctx context.Context, name string) error {
+	bound, err := s.Client.Bind(ctx, name)
+	if err != nil {
+		return applicationError(err)
+	}
+	info, err := bound.Session(ctx, name)
+	if err != nil {
+		return err
+	}
+	s.terminating(info.ID)
+	if err = bound.Kill(ctx, name); err != nil {
+		return applicationError(err)
+	}
+	dir, err := runtimeDir(s.Client.Socket, info.ID)
+	if err != nil {
+		return err
+	}
+	return publishEvent(dir, info.ID, "kill", "")
+}
+
+func (s *Service) EmergencyKill(ctx context.Context, name, id string, server ...string) error {
+	if sessionID, err := s.Client.CheckEmergencyIdentity(ctx, name, id); err == nil {
+		s.terminating(sessionID)
+	}
+	return s.Client.EmergencyKill(ctx, name, id, server...)
+}
+func (s *Service) KillAll(ctx context.Context) error {
+	sessions, err := s.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, info := range sessions {
+		if err = s.Kill(ctx, info.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) Exec(ctx context.Context, opts tmux.ExecOptions) (*tmux.ExecResult, error) {
+	if opts.Timeout < 0 {
+		return nil, invalid("timeout", "must be nonnegative")
+	}
+	job, err := s.Submit(ctx, SubmitOptions{Session: opts.Session, Command: opts.Command})
+	if err != nil {
+		return nil, err
+	}
+	current, waitErr := s.WaitJob(ctx, job.ID, opts.Timeout)
+	if current == nil {
+		current = job
+	}
+	result := &tmux.ExecResult{Session: opts.Session, Command: opts.Command, ExitCode: -1, JobID: job.ID, State: current.State, Reason: current.Reason}
+	if current.ExitCode != nil {
+		result.ExitCode = *current.ExitCode
+	}
+	outputCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	page, pageErr := s.Output(outputCtx, job.ID, OutputOptions{})
+	if pageErr == nil {
+		result.Output = strings.TrimRight(page.Text, "\n")
+		result.NextOffset = page.NextOffset
+		result.HasMore = page.HasMore
+		result.OutputIncomplete = page.OutputIncomplete
+	}
+	if waitErr != nil {
+		result.TimedOut = errors.Is(waitErr, context.DeadlineExceeded)
+		if opts.KillOnTimeout && result.TimedOut {
+			cancelCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			cancelled, cancelErr := s.Cancel(cancelCtx, job.ID)
+			if cancelled != nil && cancelled.State != "" {
+				result.State = cancelled.State
+				result.Reason = cancelled.Reason
+				result.OutputIncomplete = cancelled.OutputIncomplete
+				if cancelled.ExitCode != nil {
+					result.ExitCode = *cancelled.ExitCode
+				}
+			}
+			if refreshed, err := s.Output(cancelCtx, job.ID, OutputOptions{}); err == nil {
+				result.Output = strings.TrimRight(refreshed.Text, "\n")
+				result.NextOffset = refreshed.NextOffset
+				result.HasMore = refreshed.HasMore
+				result.OutputIncomplete = refreshed.OutputIncomplete
+			}
+			stopCancel()
+			if cancelErr != nil {
+				var appErr *Error
+				if errors.As(cancelErr, &appErr) && result.Reason == "" {
+					result.Reason = appErr.Code
+				}
+				return result, fmt.Errorf("%w after %s (job_id=%s): %w", tmux.ErrExecTimeout, opts.Timeout, job.ID, cancelErr)
+			}
+		}
+		if result.TimedOut {
+			return result, fmt.Errorf("%w after %s (job_id=%s)", tmux.ErrExecTimeout, opts.Timeout, job.ID)
+		}
+		return result, waitErr
+	}
+	if pageErr != nil {
+		return result, pageErr
+	}
+	if current.State != "completed" {
+		return result, &Error{Code: current.State, Message: current.Reason, JobID: job.ID}
+	}
+	return result, nil
+}
+func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.CaptureResult, error) {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		return nil, err
+	}
+	if opts.Text != nil && len(opts.Keys) > 0 {
+		return nil, invalid("text", "cannot combine literal text and keys")
+	}
+	bound, err := s.Client.Bind(ctx, opts.Session)
+	if err != nil {
+		return nil, applicationError(err)
+	}
+	info, err := bound.Session(ctx, opts.Session)
+	if err != nil {
+		return nil, err
+	}
+	var reply mutationReply
+	if err = s.rpc(ctx, info, "send", opts, &reply); err != nil {
+		return nil, err
+	}
+	return bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+}
+func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.CaptureResult, error) {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		return nil, err
+	}
+	if _, err := tmux.FormatSGRMouseSequences(opts); err != nil {
+		return nil, invalid("mouse", err.Error())
+	}
+	bound, err := s.Client.Bind(ctx, opts.Session)
+	if err != nil {
+		return nil, applicationError(err)
+	}
+	info, err := bound.Session(ctx, opts.Session)
+	if err != nil {
+		return nil, err
+	}
+	if err := tmux.ValidateMouseBounds(opts, info.Cols, info.Rows); err != nil {
+		return nil, invalid("mouse", err.Error())
+	}
+	var reply mutationReply
+	if err = s.rpc(ctx, info, "mouse", opts, &reply); err != nil {
+		return nil, err
+	}
+	return bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+}
+func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.CaptureResult, error) {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		return nil, err
+	}
+	if opts.For < 0 || opts.For > 24*time.Hour {
+		return nil, invalid("for", "must be nonnegative")
+	}
+	bound, err := s.Client.Bind(ctx, opts.Session)
+	if err != nil {
+		return nil, applicationError(err)
+	}
+	info, err := bound.Session(ctx, opts.Session)
+	if err != nil {
+		return nil, applicationError(err)
+	}
+	result, err := bound.Wait(ctx, opts)
+	if result != nil {
+		if hookErr := s.observed(info.ID, "wait"); hookErr != nil && err == nil {
+			err = hookErr
+		}
+	}
+	return result, err
+}
+func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.CaptureResult, error) {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		return nil, err
+	}
+	bound, err := s.Client.Bind(ctx, opts.Session)
+	if err != nil {
+		return nil, applicationError(err)
+	}
+	info, err := bound.Session(ctx, opts.Session)
+	if err != nil {
+		return nil, applicationError(err)
+	}
+	result, err := bound.Capture(ctx, opts)
+	if result != nil {
+		if hookErr := s.observed(info.ID, "capture"); hookErr != nil && err == nil {
+			err = hookErr
+		}
+	}
+	return result, err
+}
+
+func invalid(field, message string) error {
+	return &Error{Code: "invalid_argument", Message: fmt.Sprintf("%s: %s", field, message)}
+}
+
+func (s *Service) observed(id, kind string) error {
+	dir, err := runtimeDir(s.Client.Socket, id)
+	if err != nil {
+		return err
+	}
+	return publishEvent(dir, id, kind, "")
+}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adev/taimux/internal/app"
 	"github.com/adev/taimux/internal/config"
 	"github.com/adev/taimux/internal/sandbox"
 	"github.com/adev/taimux/internal/tmux"
@@ -40,7 +41,7 @@ func TestSamplerUsesProtectedSessionEndpoint(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := c.Exec(ctx, tmux.ExecOptions{Session: "recorded", Command: "echo RECORDED_PROTECTED_SCREEN", Timeout: time.Second}); err != nil {
+	if _, err := app.New(c).Exec(ctx, tmux.ExecOptions{Session: "recorded", Command: "echo RECORDED_PROTECTED_SCREEN", Timeout: 3 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
 	deadline = time.Now().Add(2 * time.Second)
