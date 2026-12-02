@@ -7,29 +7,49 @@ Records an opt-in, time-accurate flight log (`events.jsonl`) and differential PN
 ## Requirements
 
 ### Requirement: Opt-in differential session recording with millisecond timestamps
-The system SHALL support starting a session with `--record` (or `recording.enabled: true` in configuration) to record structured action events (`start`, `exec`, `send`, `click`, `scroll`, `capture`) and differential viewport PNG frames sampled whenever the rendered screen digest changes, storing each entry with its monotonic `elapsed_ms` offset in `events.jsonl`.
+The system SHALL honor `--record` or `recording.enabled: true` for CLI and MCP session starts and record action events and changed viewport frames with monotonic `elapsed_ms`. Concurrent producers SHALL produce one ordered timeline per recording run without duplicate sequence numbers, replaced frames, or actions duplicated by transport adapters.
 
 #### Scenario: Multi-second command captures intermediate visual frames with real timing
-- **WHEN** a session is started with `taimux start dev --record` and runs a 2-second command that updates the terminal output multiple times
-- **THEN** the flight recorder writes only the changed intermediate PNG frames and action events to the session's recording directory with monotonically increasing `elapsed_ms` timestamps reflecting when each screen update occurred
+- **WHEN** a recorded session runs a two-second command that updates the screen several times
+- **THEN** changed intermediate PNG frames and action events retain their real update timing and monotonically increasing sequence numbers
 
 #### Scenario: Idle terminal periods do not write duplicate frames
-- **WHEN** a recorded session's terminal viewport and cursor position remain unchanged across multiple sampler ticks
-- **THEN** the flight recorder skips writing redundant PNG frames until the viewport digest changes again
+- **WHEN** the recorded viewport and cursor state remain unchanged across sampler ticks
+- **THEN** redundant frame events and PNG files are skipped until the viewport digest changes
+
+#### Scenario: CLI and MCP produce equivalent action timelines
+- **WHEN** equivalent start, exec, send, mouse, wait, capture, and kill operations are performed through either interface
+- **THEN** each accepted action is recorded once with transport-independent semantics, including job identity where applicable
+
+#### Scenario: Multiple producers commit concurrently
+- **WHEN** a sampler and independent CLI/MCP processes submit 32 events concurrently
+- **THEN** all accepted events have unique increasing sequence numbers, nondecreasing elapsed offsets, and references to immutable committed frame files
 
 ### Requirement: Session timeline inspection via `taimux log`
-The system SHALL provide a `taimux log <name>` command that reads the most recent recording for `<name>` and outputs the chronological timeline of recorded actions, durations, exit codes, and frame paths in plain text or JSON (`--format json`).
+The system SHALL provide `taimux log <name>` in text and JSON formats, resolving the latest recording run for that session name in the selected namespace. An explicit `--run <id>` SHALL select a retained earlier run. Entries SHALL include sequence, elapsed time, type, summary, optional duration/exit code, and frame path.
 
 #### Scenario: Inspecting recorded session steps as JSON
-- **WHEN** a user or agent runs `taimux log dev --format json` after executing commands in a recorded session
-- **THEN** the system outputs a JSON array of recorded timeline entries including `seq`, `elapsed_ms`, `type`, `summary`, `exit_code`, and `frame_path`
+- **WHEN** an agent runs `taimux log dev --format json`
+- **THEN** it receives the latest run's chronological entries including `seq`, `elapsed_ms`, `type`, `summary`, `exit_code` when present, and `frame_path` when present
+
+#### Scenario: Read a previous session incarnation
+- **WHEN** two recording runs exist for `dev` and a caller supplies the first run's ID
+- **THEN** log returns that run without changing or deleting either run
 
 ### Requirement: Standalone time-accurate HTML player generation via `taimux replay`
-The system SHALL provide a `taimux replay <name> --html <path>` command that generates a self-contained HTML file embedding the recorded `events.jsonl` timeline and base64 PNG frames, scheduling playback using the real `elapsed_ms` deltas between frames with `1x`/`2x`/`4x` speed controls and an idle-pause cap toggle.
+The system SHALL export a self-contained replay with embedded frames, timeline, scrubber, real `elapsed_ms` scheduling, speed controls, and idle capping. All session names, summaries, and event text SHALL remain inert data in HTML and JavaScript. Replay SHALL support latest-run and explicit-run selection without fetching external assets.
 
 #### Scenario: Exporting a standalone HTML replay
 - **WHEN** a user runs `taimux replay dev --html /tmp/dev-replay.html`
-- **THEN** the system writes a self-contained HTML file at `/tmp/dev-replay.html` containing the embedded frame data, action timeline sidebar, playback scrubber, and real-time `elapsed_ms` delta scheduler
+- **THEN** the generated standalone player embeds the selected run, timeline, frames, playback scrubber, and delta scheduler with 1x/2x/4x and idle-cap controls
+
+#### Scenario: Script terminators remain data
+- **WHEN** a recording summary contains `</script>`, quotes, ampersands, or JavaScript-looking text
+- **THEN** the replay loads successfully, displays the original text, and executes none of that recorded content
+
+#### Scenario: HTML markup remains text
+- **WHEN** a session name or action summary contains HTML tags or event-handler attributes
+- **THEN** it is displayed as text without creating corresponding DOM elements or firing event handlers
 
 ### Requirement: Non-destructive recording allocation
 The system SHALL allocate a distinct recording directory for each recorded session start without deleting or overwriting existing recordings or unrelated files. Session names SHALL be stored as metadata rather than used to construct new recording paths. Initialization errors SHALL preserve pre-existing data.
@@ -68,3 +88,25 @@ Active recording writes SHALL use the recording directory assigned to that sessi
 #### Scenario: Unrecorded name reuse
 - **WHEN** an unrecorded session reuses the name of a historical recording and receives an action
 - **THEN** the historical recording remains unchanged
+
+### Requirement: Recording root containment and preservation
+New runs SHALL use opaque filesystem IDs under the selected recording root. Session display names SHALL NOT determine destructive filesystem paths. Startup SHALL preserve all existing runs and reject any path or symlink redirection escaping the root. Data for separate namespaces and session incarnations SHALL remain distinct.
+
+#### Scenario: Slash session cannot erase sibling recordings
+- **WHEN** a recording is requested for a session named `/`
+- **THEN** startup either safely allocates an opaque run directory or rejects the name before recording writes, and the root and all sibling recordings remain untouched
+
+#### Scenario: Recording path is redirected through a symlink
+- **WHEN** a run directory, index, or frame destination would resolve outside the verified recording root
+- **THEN** the operation fails without modifying the external target
+
+#### Scenario: Legacy recording remains readable
+- **WHEN** only a pre-upgrade `<output_dir>/<session>` recording exists
+- **THEN** log and replay can read it through a validated read-only compatibility path without rewriting or deleting it
+
+### Requirement: Recoverable event and frame publication
+An acknowledged recording event SHALL reference an existing fully published frame if a frame is present. After an interrupted commit, the next writer SHALL recover the valid committed timeline before assigning another sequence number. Corrupt interior events SHALL be reported rather than silently skipped.
+
+#### Scenario: Writer exits during commit
+- **WHEN** a recording writer exits after frame creation or during the final event append
+- **THEN** reopening preserves prior committed entries, discards or quarantines an incomplete tail, and cannot reuse an already committed event's frame path

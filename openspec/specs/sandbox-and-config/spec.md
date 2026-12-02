@@ -49,8 +49,16 @@ The system SHALL enforce the configured session filesystem and network policy on
 - **THEN** startup fails with a specific error and does not fall back to unrestricted execution
 
 ### Requirement: Flight recorder configuration settings
-The system SHALL support a `recording` configuration block (`enabled`, `output_dir`, `interval_ms`) in `~/.config/taimux/config.yaml` and `.taimux.yaml`, defaulting to `enabled: false`, `output_dir: ".taimux/recordings"`, and `interval_ms: 100`, with CLI flag overrides (`--record`, `--record-dir`).
+The system SHALL support recording settings `enabled`, `output_dir`, and `interval_ms`, defaulting to false, `.taimux/recordings`, and 100 respectively, with CLI `--record` and `--record-dir` overrides. CLI and MCP SHALL use the resolved settings through the same session service. Enabled recording SHALL either initialize successfully or fail startup explicitly.
 
 #### Scenario: Enabling session recording via project configuration
 - **WHEN** `.taimux.yaml` sets `recording.enabled: true` and `recording.interval_ms: 100`
-- **THEN** running `taimux start app` automatically initializes flight recording in the configured `output_dir` without requiring `--record` on the command line
+- **THEN** CLI and MCP session starts initialize recording in the configured output root without requiring a CLI flag
+
+#### Scenario: Recording initialization fails
+- **WHEN** recording is enabled but its directory, writer, or sampler cannot be initialized
+- **THEN** startup reports the recording failure and cleans up the newly created session and partial run instead of reporting an unrecorded successful start
+
+#### Scenario: Disabled recording does not reuse old recordings
+- **WHEN** a new unrecorded session reuses the name of a previously recorded session
+- **THEN** subsequent actions do not append to the old run merely because files for that name already exist
