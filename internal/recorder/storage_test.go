@@ -202,3 +202,146 @@ func TestFindSessionIgnoresIncompleteRunsAndReadsLegacy(t *testing.T) {
 		}
 	}
 }
+
+func TestNamespaceIsolationAndExplicitRunLookup(t *testing.T) {
+	root := t.TempDir()
+	shot := config.Default().Screenshot
+	runA1, err := InitRun(root, InitOptions{
+		Namespace:  "ns-alpha",
+		SessionID:  "sess-a1",
+		Session:    "dev",
+		Cols:       80,
+		Rows:       24,
+		IntervalMs: 100,
+		Screenshot: &shot,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runA1.Meta.SchemaVersion != CurrentSchemaVersion || runA1.Meta.Namespace != "ns-alpha" || runA1.Meta.SessionID != "sess-a1" {
+		t.Fatalf("unexpected versioned metadata: %+v", runA1.Meta)
+	}
+	if _, err := runA1.RecordSnapshot("start", "alpha-1", nil, 0, nil, shot); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	runB1, err := InitRun(root, InitOptions{
+		Namespace: "ns-beta",
+		SessionID: "sess-b1",
+		Session:   "dev",
+		Cols:      100,
+		Rows:      30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runB1.RecordSnapshot("start", "beta-1", nil, 0, nil, shot); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	runA2, err := InitRun(root, InitOptions{
+		Namespace: "ns-alpha",
+		SessionID: "sess-a2",
+		Session:   "dev",
+		Cols:      120,
+		Rows:      36,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runA2.RecordSnapshot("start", "alpha-2", nil, 0, nil, shot); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify index.json exists and has owner-only permissions.
+	idxInfo, err := os.Stat(filepath.Join(root, "index.json"))
+	if err != nil || idxInfo.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("index.json must exist and be owner-only: %v, %v", idxInfo, err)
+	}
+
+	// Namespace-scoped lookup returns distinct latest runs.
+	gotA, err := FindSessionInNamespace(root, "ns-alpha", "dev")
+	if err != nil || gotA.Meta.RunID != runA2.Meta.RunID {
+		t.Fatalf("FindSessionInNamespace(ns-alpha) = %+v, %v; want %s", gotA, err, runA2.Meta.RunID)
+	}
+	gotB, err := FindSessionInNamespace(root, "ns-beta", "dev")
+	if err != nil || gotB.Meta.RunID != runB1.Meta.RunID {
+		t.Fatalf("FindSessionInNamespace(ns-beta) = %+v, %v; want %s", gotB, err, runB1.Meta.RunID)
+	}
+
+	// Explicit run lookup opens the retained earlier run read-only.
+	gotOld, err := FindRun(root, runA1.Meta.RunID)
+	if err != nil || gotOld.Meta.RunID != runA1.Meta.RunID {
+		t.Fatalf("FindRun(runA1) = %+v, %v", gotOld, err)
+	}
+	events, err := gotOld.ReadEvents()
+	if err != nil || len(events) != 1 || events[0].Summary != "alpha-1" {
+		t.Fatalf("unexpected events for earlier run: %+v, %v", events, err)
+	}
+	if _, err := gotOld.RecordSnapshot("exec", "nope", nil, 0, nil, shot); err == nil {
+		t.Fatal("FindRun recorder must be read-only")
+	}
+
+	// Invalid run IDs fail without creating files.
+	for _, bad := range []string{"", "../etc", "not-hex", strings.Repeat("A", 32), strings.Repeat("0", 31)} {
+		if _, err := FindRun(root, bad); err == nil {
+			t.Fatalf("FindRun accepted invalid id %q", bad)
+		}
+	}
+}
+
+func TestContainmentRejectsSymlinksAndTraversal(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	secret := filepath.Join(outside, "secret.png")
+	if err := os.WriteFile(secret, []byte("outside-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlinked index.json must fail InitRun without writing outside.
+	if err := os.Symlink(filepath.Join(outside, "stolen-index.json"), filepath.Join(root, "index.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InitRun(root, InitOptions{Namespace: "ns", Session: "dev", Cols: 80, Rows: 24}); err == nil {
+		t.Fatal("InitRun accepted symlinked index.json")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "stolen-index.json")); !os.IsNotExist(err) {
+		t.Fatalf("InitRun wrote through symlinked index.json: %v", err)
+	}
+	_ = os.Remove(filepath.Join(root, "index.json"))
+
+	// 2. Valid run with tampered symlinked events.jsonl or frames/ must be rejected.
+	rec, err := InitRun(root, InitOptions{Namespace: "ns", Session: "dev", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(rec.Dir, "events.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(rec.Dir, "events.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSession(rec.Dir); err == nil {
+		t.Fatal("OpenSession accepted symlinked events.jsonl")
+	}
+	if _, err := rec.ReadEvents(); err == nil {
+		t.Fatal("ReadEvents accepted symlinked events.jsonl")
+	}
+	if _, err := rec.RecordSnapshot("exec", "nope", nil, 0, nil, config.Default().Screenshot); err == nil {
+		t.Fatal("RecordSnapshot wrote through symlinked events.jsonl")
+	}
+	if data, err := os.ReadFile(secret); err != nil || string(data) != "outside-secret" {
+		t.Fatalf("outside file modified: %q, %v", data, err)
+	}
+
+	// 3. ValidateFrameRelPath rejects traversal, absolute, and non-PNG paths.
+	for _, bad := range []string{"", "../secret.png", "frames/../secret.png", "/etc/passwd.png", `frames\000001.png`, "frames/sub/000001.png", "frames/000001.txt", "000001.png"} {
+		if _, err := ValidateFrameRelPath(bad); err == nil {
+			t.Fatalf("ValidateFrameRelPath accepted %q", bad)
+		}
+	}
+	if got, err := ValidateFrameRelPath("frames/000001.png"); err != nil || got != "frames/000001.png" {
+		t.Fatalf("ValidateFrameRelPath rejected valid path: %q, %v", got, err)
+	}
+}

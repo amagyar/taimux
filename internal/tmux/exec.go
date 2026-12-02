@@ -26,6 +26,7 @@ type ExecResult struct {
 	NextOffset       int64  `json:"next_offset,omitempty"`
 	HasMore          bool   `json:"has_more,omitempty"`
 	OutputIncomplete bool   `json:"output_incomplete,omitempty"`
+	RecordingError   string `json:"recording_error,omitempty"`
 }
 
 // ErrExecTimeout is returned when a synchronous command exceeds its timeout.

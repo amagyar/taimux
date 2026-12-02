@@ -37,6 +37,7 @@ func TestCLIRecordingPreservesRunsAndUnrecordedReuse(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var firstRunID string
 			var previous *recorder.Recorder
 			var previousEvents []byte
 			for _, label := range []string{"FIRST_RUN", "SECOND_RUN"} {
@@ -45,6 +46,9 @@ func TestCLIRecordingPreservesRunsAndUnrecordedReuse(t *testing.T) {
 				current, err := recorder.FindSession(root, name)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if firstRunID == "" {
+					firstRunID = current.Meta.RunID
 				}
 				if previous != nil && previous.Dir == current.Dir {
 					t.Fatal("restart reused the previous recording directory")
@@ -86,6 +90,17 @@ func TestCLIRecordingPreservesRunsAndUnrecordedReuse(t *testing.T) {
 			if err != nil || !strings.Contains(string(data), "SECOND_RUN") || strings.Contains(string(data), "FIRST_RUN") {
 				t.Fatalf("post-exit replay did not select latest run: %v", err)
 			}
+			// Explicit --run selects the retained earlier run for both log and replay.
+			oldLog := run("log", name, "--record-dir", root, "--run", firstRunID, "--format", "json")
+			if !strings.Contains(oldLog, "FIRST_RUN") || strings.Contains(oldLog, "SECOND_RUN") {
+				t.Fatalf("explicit --run log did not select first run %s: %s", firstRunID, oldLog)
+			}
+			oldHTML := filepath.Join(parent, "replay-old.html")
+			run("replay", name, "--record-dir", root, "--run", firstRunID, "--html", oldHTML)
+			oldData, err := os.ReadFile(oldHTML)
+			if err != nil || !strings.Contains(string(oldData), "FIRST_RUN") || strings.Contains(string(oldData), "SECOND_RUN") {
+				t.Fatalf("explicit --run replay did not select first run %s: %v", firstRunID, err)
+			}
 			// Passing the same output root must not opt an unrecorded session in
 			// by finding and appending to a historical recording.
 			run("start", name, "--record=false", "--record-dir", root, "--", "/bin/sh")
@@ -109,8 +124,11 @@ func waitForRecordingExit(t *testing.T, rec *recorder.Recorder) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		events, err := rec.ReadEvents()
-		if err == nil && len(events) > 0 && events[len(events)-1].Type == "session_exit" {
-			return
+		if err == nil && len(events) > 0 {
+			last := events[len(events)-1].Type
+			if last == "kill" || last == "session_exit" {
+				return
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

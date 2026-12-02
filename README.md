@@ -189,36 +189,30 @@ allocation at 64 megapixels. Literal mode protects tmux option parsing: use
 ```bash
 # Start a session with opt-in flight recording (100ms differential PNG sampler + events.jsonl)
 taimux start dev --record
+taimux start dev --record --format json   # includes recording_run_id and recording_dir
 
 # Inspect the chronological timeline of recorded actions and differential frames
 taimux log dev
 taimux log dev --format json
+taimux log dev --run <run_id>             # inspect a retained earlier run
 
 # Export a self-contained HTML replay player with real-time elapsed_ms delta scheduling (1x/2x/4x)
 taimux replay dev --html /tmp/dev-replay.html
+taimux replay dev --run <run_id> --html /tmp/dev-earlier.html
 
 # Or generate a unique export in the OS temporary directory and print its path
 taimux replay dev
 ```
 
-Each recorded start creates a new directory at
-`<output_dir>/runs/<run_id>/` (default: `.taimux/recordings/runs/<run_id>/`),
-containing `meta.json`, `events.jsonl`, and `frames/`. Session names are metadata;
-reusing a name preserves previous recordings. Recordings are retained until you
-remove them explicitly, so plan for disk usage during long recording sessions.
+Each recorded start (via CLI `--record` or `.taimux.yaml` `recording.enabled: true` in either CLI or MCP) allocates an exclusive, owner-only (`0700`/`0600`) run directory at `<output_dir>/runs/<run_id>/` (default: `.taimux/recordings/runs/<run_id>/`), containing `meta.json`, `events.jsonl`, `checkpoint.json`, and `frames/`, and atomically updates `<output_dir>/index.json` keyed by namespace (`--socket`) and session name. Session names are metadata only; restarting or reusing a name always allocates a new run and preserves prior histories. Both `taimux start --format json` and MCP `taimux_start` return `recording_run_id` and `recording_dir`.
 
-`log` and `replay` use the active session's assigned recording when available;
-otherwise they find the latest recording for that name. Use
-`--record-dir <output_dir>` when looking up history in a custom root.
-Legacy `<output_dir>/<name>/` recordings
-remain readable for simple session names; new sessions never reuse them.
+Recording initialization is transactional: if the recording directory, writer, or background sampler cannot initialize, `start` fails explicitly and cleans up only the newly created session and partial run without touching prior data. An unrecorded session that reuses a previous session name never attaches to or appends to historical runs.
 
-Without `--html`, replay creates an owner-only `taimux-replay-*.html` file in the
-OS temporary directory and prints its path. Each export gets a new file; the
-source recording and earlier exports are preserved. If the temporary directory
-is inside the recording, select an external destination with `--html` instead.
-An explicit `--html <path>` writes to that destination and replaces an existing
-file there.
+Commits are serialized across processes with a run-scoped advisory file lock (`flock`) on a local filesystem, publishing immutable PNG frames before syncing events and updating `checkpoint.json`. If the recording filesystem does not support advisory locking or a storage error occurs after startup, the error is reported explicitly (`recording_error` in JSON/MCP output and a stderr warning in CLI text mode) without discarding the real terminal action outcome.
+
+`log` and `replay` use the active session's immutable recording binding when available; otherwise they resolve the latest run for that session name in the selected namespace (`--socket`). Pass `--run <run_id>` to inspect or export a retained earlier run, and `--record-dir <output_dir>` for a custom root. Legacy `<output_dir>/<name>/` recordings remain readable through a validated read-only compatibility path for simple single-component names and are never modified or reused.
+
+Standalone HTML exports embed frames and timeline data as HTML-escaped JSON rendered strictly as DOM text with an offline Content-Security-Policy (no external assets, and recorded HTML or script-like strings remain inert text). Both legacy and new-layout recordings export to usable self-contained HTML. Without `--html`, replay creates an owner-only `taimux-replay-*.html` file in the OS temporary directory and prints its path without modifying the source recording or prior exports; if the temporary directory is inside the recording, pass an external `--html <path>`.
 
 ## Model Context Protocol (MCP) Server (`taimux mcp`)
 

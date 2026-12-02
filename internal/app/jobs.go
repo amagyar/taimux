@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/adev/taimux/internal/recorder"
 	"github.com/adev/taimux/internal/tmux"
 )
 
@@ -35,6 +36,7 @@ type Job struct {
 	OutputLimit      int64      `json:"output_limit"`
 	StartedAt        time.Time  `json:"started_at"`
 	FinishedAt       *time.Time `json:"finished_at,omitempty"`
+	RecordingError   string     `json:"recording_error,omitempty"`
 }
 type jobRecord struct {
 	Job
@@ -633,6 +635,15 @@ func (c *controller) submit(ctx context.Context, opts SubmitOptions) (*Job, erro
 	if err = c.publish("submit", job.ID); err != nil {
 		return nil, &Error{Code: "storage_failure", Message: err.Error(), JobID: job.ID}
 	}
+	snap, _ := c.client.Capture(ctx, tmux.CaptureOptions{Session: c.info.Name, IncludeANSI: true})
+	if recErr := recordToBinding(c.dir, c.info.ID, recorder.EventOptions{
+		Type:     "exec",
+		Summary:  opts.Command,
+		JobID:    job.ID,
+		Snapshot: snap,
+	}); recErr != nil {
+		job.RecordingError = recErr.Error()
+	}
 	return &job.Job, nil
 }
 
@@ -694,6 +705,13 @@ func (c *controller) refreshLocked(ended bool) error {
 		}
 		if err := c.publish("job_"+job.State, job.ID); err != nil {
 			return err
+		}
+		var snap *tmux.CaptureResult
+		if !ended {
+			snap, _ = c.client.Capture(context.Background(), tmux.CaptureOptions{Session: c.info.Name, IncludeANSI: true})
+		}
+		if recErr := recordJobCompletionOnce(c.dir, job, snap); recErr != nil {
+			job.RecordingError = recErr.Error()
 		}
 		c.active = nil
 	}
@@ -956,6 +974,7 @@ func (c *controller) cancelJob(ctx context.Context, id string) (*Job, error) {
 				c.active.FinishedAt = &now
 				_ = storeJob(c.dir, c.active)
 				_ = c.publish("job_interrupted", id)
+				_ = recordJobCompletionOnce(c.dir, c.active, nil)
 				result := c.active.Job
 				c.active = nil
 				c.mu.Unlock()
@@ -970,6 +989,10 @@ func (c *controller) cancelJob(ctx context.Context, id string) (*Job, error) {
 				if err := storeJob(c.dir, c.active); err != nil {
 					c.mu.Unlock()
 					return nil, err
+				}
+				snap, _ := c.client.Capture(ctx, tmux.CaptureOptions{Session: c.info.Name, IncludeANSI: true})
+				if recErr := recordJobCompletionOnce(c.dir, c.active, snap); recErr != nil {
+					c.active.RecordingError = recErr.Error()
 				}
 				result := c.active.Job
 				c.active = nil

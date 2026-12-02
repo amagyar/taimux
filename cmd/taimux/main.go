@@ -155,7 +155,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			policy := sandbox.PolicyFromConfig(cfg.Sandbox, workDir)
-			info, err := app.New(client, cfg.Runtime.MaxOutputBytes).Start(cmd.Context(), tmux.StartOptions{
+			info, err := app.NewWithConfig(client, cfg).Start(cmd.Context(), tmux.StartOptions{
 				Name:          name,
 				Cols:          cfg.Viewport.Cols,
 				Rows:          cfg.Viewport.Rows,
@@ -165,38 +165,6 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 			})
 			if err != nil {
 				return err
-			}
-
-			if cfg.Recording.Enabled {
-				recRoot := recorder.ResolveOutputDir(cfg.Recording.OutputDir, workDir)
-				rec, err := recorder.InitSession(recRoot, info.Name, info.Cols, info.Rows)
-				if err != nil {
-					return fmt.Errorf("session %q started, but recording initialization failed: %w", info.Name, err)
-				}
-				recDir := rec.Dir
-				if err := client.SetSessionOption(cmd.Context(), info.Name, "@taimux_record_dir", recDir); err != nil {
-					return fmt.Errorf("session %q started, but recording directory could not be assigned: %w", info.Name, err)
-				}
-				snap, _ := client.Capture(cmd.Context(), tmux.CaptureOptions{
-					Session:     info.Name,
-					IncludeANSI: true,
-				})
-				_, _ = rec.RecordSnapshot(
-					"start",
-					fmt.Sprintf("start %s (%dx%d)", info.Name, info.Cols, info.Rows),
-					nil,
-					0,
-					snap,
-					cfg.Screenshot,
-				)
-				_ = recorder.SpawnBackgroundSampler(
-					cfg.Tmux.Socket,
-					cfg.Tmux.Binary,
-					info.Name,
-					recDir,
-					cfg.Recording.IntervalMs,
-					cfg.Screenshot,
-				)
 			}
 
 			if strings.EqualFold(format, "json") {
@@ -361,15 +329,14 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			start := time.Now()
-			res, execErr := app.New(client, cfg.Runtime.MaxOutputBytes).Exec(cmd.Context(), tmux.ExecOptions{
+			res, execErr := app.NewWithConfig(client, cfg).Exec(cmd.Context(), tmux.ExecOptions{
 				Session:       session,
 				Command:       command,
 				Timeout:       timeout,
 				KillOnTimeout: killOnTimeout,
 			})
-			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, session, "exec", command, &res.ExitCode, time.Since(start).Milliseconds(), nil)
+			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
 			}
 
 			if strings.EqualFold(format, "json") && res == nil && execErr != nil {
@@ -468,8 +435,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			start := time.Now()
-			res, sendErr := app.New(client, cfg.Runtime.MaxOutputBytes).Send(cmd.Context(), tmux.SendOptions{
+			res, sendErr := app.NewWithConfig(client, cfg).Send(cmd.Context(), tmux.SendOptions{
 				Session:    session,
 				Keys:       keys,
 				Text:       literal,
@@ -482,8 +448,8 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				Scrollback: scrollback,
 				Styles:     styles,
 			})
-			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, session, "send", strings.Join(keys, " "), nil, time.Since(start).Milliseconds(), res)
+			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && sendErr == nil {
@@ -592,8 +558,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			start := time.Now()
-			res, mouseErr := app.New(client, cfg.Runtime.MaxOutputBytes).Mouse(cmd.Context(), tmux.MouseOptions{
+			res, mouseErr := app.NewWithConfig(client, cfg).Mouse(cmd.Context(), tmux.MouseOptions{
 				JobID:      jobID,
 				Session:    session,
 				Action:     action,
@@ -609,8 +574,8 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				Scrollback: scrollback,
 				Styles:     styles,
 			})
-			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, session, string(action), fmt.Sprintf("%s (%d,%d)", action, col, row), nil, time.Since(start).Milliseconds(), res)
+			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && mouseErr == nil {
@@ -696,8 +661,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			start := time.Now()
-			res, scrollErr := app.New(client, cfg.Runtime.MaxOutputBytes).Mouse(cmd.Context(), tmux.MouseOptions{
+			res, scrollErr := app.NewWithConfig(client, cfg).Mouse(cmd.Context(), tmux.MouseOptions{
 				JobID:           jobID,
 				Session:         session,
 				Action:          tmux.MouseActionScroll,
@@ -712,8 +676,8 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 				Scrollback:      scrollback,
 				Styles:          styles,
 			})
-			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, session, "scroll", fmt.Sprintf("scroll %s (%d,%d) x%d", dir, col, row, lines), nil, time.Since(start).Milliseconds(), res)
+			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && scrollErr == nil {
@@ -787,8 +751,7 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			start := time.Now()
-			res, waitErr := app.New(client, cfg.Runtime.MaxOutputBytes).Wait(cmd.Context(), tmux.WaitOptions{
+			res, waitErr := app.NewWithConfig(client, cfg).Wait(cmd.Context(), tmux.WaitOptions{
 				Session:    session,
 				For:        waitDur,
 				Settle:     settle,
@@ -798,12 +761,8 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 				Scrollback: scrollback,
 				Styles:     styles,
 			})
-			if res != nil {
-				summary := fmt.Sprintf("wait %s", session)
-				if waitDur > 0 {
-					summary = fmt.Sprintf("wait %s (--for %s)", session, waitDur)
-				}
-				maybeRecordAction(cmd.Context(), client, cfg, session, "wait", summary, nil, time.Since(start).Milliseconds(), res)
+			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && waitErr == nil {
@@ -875,8 +834,7 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			start := time.Now()
-			res, capErr := app.New(client, cfg.Runtime.MaxOutputBytes).Capture(cmd.Context(), tmux.CaptureOptions{
+			res, capErr := app.NewWithConfig(client, cfg).Capture(cmd.Context(), tmux.CaptureOptions{
 				Session:     session,
 				IncludeANSI: screenshot != "" || styles,
 				Settle:      settle,
@@ -886,8 +844,8 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				Scrollback:  scrollback,
 				Styles:      styles,
 			})
-			if res != nil {
-				maybeRecordAction(cmd.Context(), client, cfg, session, "capture", "capture "+session, nil, time.Since(start).Milliseconds(), res)
+			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
 			}
 			if res != nil && screenshot != "" {
 				if err := maybeRenderScreenshot(cfg, res, screenshot, region, scale); err != nil && capErr == nil {
@@ -1117,40 +1075,10 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func maybeRecordAction(
-	ctx context.Context,
-	client *tmux.Client,
-	cfg config.Config,
-	session string,
-	eventType string,
-	summary string,
-	exitCode *int,
-	durationMs int64,
-	snap *tmux.CaptureResult,
-) {
-	recDir := client.GetSessionOption(ctx, session, "@taimux_record_dir")
-	if recDir == "" {
-		return
-	}
-	rec, err := recorder.OpenSession(recDir)
-	if err != nil {
-		return
-	}
-	if snap == nil || snap.ANSI == "" {
-		captured, err := client.Capture(ctx, tmux.CaptureOptions{
-			Session:     session,
-			IncludeANSI: true,
-		})
-		if err == nil {
-			snap = captured
-		}
-	}
-	_, _ = rec.RecordSnapshot(eventType, summary, exitCode, durationMs, snap, cfg.Screenshot)
-}
-
 func newRecordDaemonCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		session    string
+		sessionID  string
 		recDir     string
 		intervalMs int
 	)
@@ -1160,35 +1088,47 @@ func newRecordDaemonCmd(rootOpts *rootOptions) *cobra.Command {
 		Short:  "Internal differential screen sampler for active recorded sessions",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
-			if err != nil {
-				return err
-			}
-			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
-			if err != nil {
-				return err
-			}
 			rec, err := recorder.OpenSession(recDir)
 			if err != nil {
 				return err
+			}
+			socket := rootOpts.socket
+			if socket == "" && rec.Meta.Namespace != "" && rec.Meta.Namespace != "default" {
+				socket = rec.Meta.Namespace
+			}
+			client, err := tmux.NewClient(rootOpts.tmuxBin, socket)
+			if err != nil {
+				return err
+			}
+			if sessionID == "" {
+				sessionID = rec.Meta.SessionID
+			}
+			if intervalMs <= 0 {
+				intervalMs = rec.Meta.IntervalMs
+			}
+			shotCfg := config.Default().Screenshot
+			if rec.Meta.Screenshot != nil {
+				shotCfg = *rec.Meta.Screenshot
 			}
 			return recorder.RunSampler(cmd.Context(), recorder.SamplerOptions{
 				Client:     client,
 				Recorder:   rec,
 				Session:    session,
+				SessionID:  sessionID,
 				Interval:   time.Duration(intervalMs) * time.Millisecond,
-				Screenshot: cfg.Screenshot,
+				Screenshot: shotCfg,
 			})
 		},
 	}
 
 	cmd.Flags().StringVar(&session, "session", "", "Session name")
+	cmd.Flags().StringVar(&sessionID, "session-id", "", "Immutable session identity")
 	cmd.Flags().StringVar(&recDir, "dir", "", "Recording session directory")
 	cmd.Flags().IntVar(&intervalMs, "interval-ms", 100, "Sampling interval in milliseconds")
 	return cmd
 }
 
-func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, recordDirFlag string, session string) (*recorder.Recorder, error) {
+func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, recordDirFlag, runIDFlag, session string) (*recorder.Recorder, error) {
 	var overrides config.Overrides
 	if recordDirFlag != "" {
 		overrides.RecordingDir = &recordDirFlag
@@ -1198,18 +1138,32 @@ func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, reco
 		return nil, err
 	}
 
+	recRoot := recorder.ResolveOutputDir(cfg.Recording.OutputDir, wd)
+	if strings.TrimSpace(runIDFlag) != "" {
+		rec, err := recorder.FindRun(recRoot, strings.TrimSpace(runIDFlag))
+		if err != nil {
+			return nil, fmt.Errorf("no recording found for run %q at %s: %w", runIDFlag, recRoot, err)
+		}
+		if session != "" && rec.Meta.Session != session {
+			return nil, fmt.Errorf("recording run %q belongs to session %q, not %q", runIDFlag, rec.Meta.Session, session)
+		}
+		return rec, nil
+	}
+
 	var recDir string
 	if recordDirFlag == "" {
 		if client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket); err == nil {
-			recDir = client.GetSessionOption(ctx, session, "@taimux_record_dir")
+			if info, err := client.Session(ctx, session); err == nil && info != nil {
+				recDir, _ = app.ActiveRecordingDir(cfg.Tmux.Socket, info.ID)
+			}
 		}
 	}
 	var rec *recorder.Recorder
 	if recDir != "" {
 		rec, err = recorder.OpenSession(recDir)
 	} else {
-		recDir = recorder.ResolveOutputDir(cfg.Recording.OutputDir, wd)
-		rec, err = recorder.FindSession(recDir, session)
+		recDir = recRoot
+		rec, err = recorder.FindSessionInNamespace(recDir, cfg.Tmux.Socket, session)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("no recording found for session %q at %s: %w", session, recDir, err)
@@ -1220,6 +1174,7 @@ func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, reco
 func newLogCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		recordDir string
+		runID     string
 		format    string
 	)
 
@@ -1229,7 +1184,7 @@ func newLogCmd(rootOpts *rootOptions) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[0]
-			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, session)
+			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, runID, session)
 			if err != nil {
 				return err
 			}
@@ -1260,6 +1215,7 @@ func newLogCmd(rootOpts *rootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
+	cmd.Flags().StringVar(&runID, "run", "", "Select a specific historical recording run ID")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -1268,6 +1224,7 @@ func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		htmlPath  string
 		recordDir string
+		runID     string
 		format    string
 	)
 
@@ -1277,7 +1234,7 @@ func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[0]
-			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, session)
+			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, runID, session)
 			if err != nil {
 				return err
 			}
@@ -1289,10 +1246,14 @@ func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
 			if strings.EqualFold(format, "json") {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				return enc.Encode(map[string]any{
+				payload := map[string]any{
 					"session":   session,
 					"html_path": outFile,
-				})
+				}
+				if rec.Meta.RunID != "" {
+					payload["run_id"] = rec.Meta.RunID
+				}
+				return enc.Encode(payload)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Generated HTML flight replay: %s\n", outFile)
 			return err
@@ -1301,6 +1262,7 @@ func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
 
 	cmd.Flags().StringVar(&htmlPath, "html", "", "Output file path for the standalone HTML replay player (default: unique temporary file)")
 	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
+	cmd.Flags().StringVar(&runID, "run", "", "Select a specific historical recording run ID")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }

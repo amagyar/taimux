@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adev/taimux/internal/config"
+	"github.com/adev/taimux/internal/recorder"
 	"github.com/adev/taimux/internal/tmux"
 )
 
@@ -49,15 +51,30 @@ func applicationError(err error) error {
 }
 
 type Service struct {
-	Client      *tmux.Client
-	OutputLimit int64
+	Client       *tmux.Client
+	OutputLimit  int64
+	Recording    config.RecordingConfig
+	Screenshot   config.ScreenshotConfig
+	spawnSampler func(socket, tmuxBin, session, sessionID, recDir string, intervalMs int, shotCfg config.ScreenshotConfig) error
 }
 
 func New(client *tmux.Client, limits ...int64) *Service {
-	s := &Service{Client: client, OutputLimit: DefaultOutputLimit}
+	s := &Service{
+		Client:      client,
+		OutputLimit: DefaultOutputLimit,
+		Screenshot:  config.Default().Screenshot,
+	}
 	if len(limits) > 0 {
 		s.OutputLimit = limits[0]
 	}
+	return s
+}
+
+// NewWithConfig constructs a Service using resolved runtime, recording, and screenshot config.
+func NewWithConfig(client *tmux.Client, cfg config.Config) *Service {
+	s := New(client, cfg.Runtime.MaxOutputBytes)
+	s.Recording = cfg.Recording
+	s.Screenshot = cfg.Screenshot
 	return s
 }
 
@@ -75,10 +92,20 @@ func (s *Service) Start(ctx context.Context, opts tmux.StartOptions) (*tmux.Sess
 		return info, applicationError(err)
 	}
 	dir, err := runtimeDir(s.Client.Socket, info.ID)
-	if err == nil {
-		err = publishEvent(dir, info.ID, "start", "")
+	if err != nil {
+		_ = s.Client.Kill(context.WithoutCancel(ctx), info.Name)
+		return nil, err
 	}
-	return info, err
+	if err := publishEvent(dir, info.ID, "start", ""); err != nil {
+		_ = s.Client.Kill(context.WithoutCancel(ctx), info.Name)
+		return nil, err
+	}
+	if err := s.initSessionRecording(ctx, dir, info, opts.WorkDir); err != nil {
+		// Transactional rollback: clean up newly created session on recording init failure.
+		_ = s.Client.Kill(context.WithoutCancel(ctx), info.Name)
+		return nil, &Error{Code: "recording_init_failed", Message: err.Error(), Cause: err}
+	}
+	return info, nil
 }
 func (s *Service) List(ctx context.Context) ([]tmux.SessionInfo, error) { return s.Client.List(ctx) }
 func (s *Service) Kill(ctx context.Context, name string) error {
@@ -90,6 +117,7 @@ func (s *Service) Kill(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	finalSnap, _ := bound.Capture(ctx, tmux.CaptureOptions{Session: name, IncludeANSI: true})
 	s.terminating(info.ID)
 	if err = bound.Kill(ctx, name); err != nil {
 		return applicationError(err)
@@ -98,6 +126,11 @@ func (s *Service) Kill(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	_ = recordToBinding(dir, info.ID, recorder.EventOptions{
+		Type:     "kill",
+		Summary:  fmt.Sprintf("kill %s", name),
+		Snapshot: finalSnap,
+	})
 	return publishEvent(dir, info.ID, "kill", "")
 }
 
@@ -132,7 +165,20 @@ func (s *Service) Exec(ctx context.Context, opts tmux.ExecOptions) (*tmux.ExecRe
 	if current == nil {
 		current = job
 	}
-	result := &tmux.ExecResult{Session: opts.Session, Command: opts.Command, ExitCode: -1, JobID: job.ID, State: current.State, Reason: current.Reason}
+	result := &tmux.ExecResult{
+		Session:        opts.Session,
+		Command:        opts.Command,
+		ExitCode:       -1,
+		JobID:          job.ID,
+		State:          current.State,
+		Reason:         current.Reason,
+		RecordingError: job.RecordingError,
+	}
+	if result.RecordingError == "" {
+		if dir, dirErr := existingRuntimeDir(s.Client.Socket, job.SessionID); dirErr == nil {
+			result.RecordingError = readJobRecordingError(dir, job.ID)
+		}
+	}
 	if current.ExitCode != nil {
 		result.ExitCode = *current.ExitCode
 	}
@@ -205,7 +251,19 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	if err = s.rpc(ctx, info, "send", opts, &reply); err != nil {
 		return nil, err
 	}
-	return bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
+		recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
+			Type:     "send",
+			Summary:  formatSendSummary(opts),
+			JobID:    opts.JobID,
+			Snapshot: res,
+		})
+		if res != nil && recErr != nil {
+			res.RecordingError = recErr.Error()
+		}
+	}
+	return res, err
 }
 func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.CaptureResult, error) {
 	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
@@ -229,7 +287,20 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 	if err = s.rpc(ctx, info, "mouse", opts, &reply); err != nil {
 		return nil, err
 	}
-	return bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
+		evType, summary := formatMouseEvent(opts)
+		recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
+			Type:     evType,
+			Summary:  summary,
+			JobID:    opts.JobID,
+			Snapshot: res,
+		})
+		if res != nil && recErr != nil {
+			res.RecordingError = recErr.Error()
+		}
+	}
+	return res, err
 }
 func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.CaptureResult, error) {
 	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
@@ -251,6 +322,15 @@ func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.Captur
 		if hookErr := s.observed(info.ID, "wait"); hookErr != nil && err == nil {
 			err = hookErr
 		}
+		if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
+			if recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
+				Type:     "wait",
+				Summary:  formatWaitSummary(opts),
+				Snapshot: result,
+			}); recErr != nil {
+				result.RecordingError = recErr.Error()
+			}
+		}
 	}
 	return result, err
 }
@@ -270,6 +350,15 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 	if result != nil {
 		if hookErr := s.observed(info.ID, "capture"); hookErr != nil && err == nil {
 			err = hookErr
+		}
+		if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
+			if recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
+				Type:     "capture",
+				Summary:  formatCaptureSummary(opts),
+				Snapshot: result,
+			}); recErr != nil {
+				result.RecordingError = recErr.Error()
+			}
 		}
 	}
 	return result, err

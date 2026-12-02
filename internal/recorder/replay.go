@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,9 @@ type htmlReplayPayload struct {
 // GenerateHTMLReplay builds a self-contained HTML player at outputPath embedding the
 // session's `events.jsonl` timeline and base64-encoded PNG frames with real-time
 // `elapsed_ms` delta scheduling, `1x`/`2x`/`4x` speed controls, and idle-pause capping.
-// An empty outputPath creates a unique owner-only file outside the recording.
+// All recorded metadata and event text are serialized as inert JSON data and rendered
+// exclusively via DOM textContent. An empty outputPath creates a unique owner-only
+// file outside the recording.
 func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 	if rec == nil {
 		return "", fmt.Errorf("recorder cannot be nil")
@@ -30,20 +33,54 @@ func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 		return "", fmt.Errorf("read recorded events: %w", err)
 	}
 
+	canonicalDir, err := canonicalRoot(rec.Dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve recording directory: %w", err)
+	}
+	runRoot, err := os.OpenRoot(canonicalDir)
+	if err != nil {
+		return "", fmt.Errorf("open recording directory: %w", err)
+	}
+	defer runRoot.Close()
+
 	frames := make(map[string]string)
-	for _, ev := range events {
+	var framesDir *os.Root
+	defer func() {
+		if framesDir != nil {
+			_ = framesDir.Close()
+		}
+	}()
+
+	for i := range events {
+		ev := &events[i]
+		// Strip host-local absolute paths from exported replay payload.
+		ev.FramePath = ""
 		if ev.Frame == "" {
 			continue
 		}
-		if _, exists := frames[ev.Frame]; exists {
-			continue
-		}
-		frameFile := filepath.Join(rec.Dir, filepath.FromSlash(ev.Frame))
-		data, err := os.ReadFile(frameFile)
+		validRel, err := ValidateFrameRelPath(ev.Frame)
 		if err != nil {
+			return "", fmt.Errorf("event %d has unsafe frame reference %q: %w", ev.Seq, ev.Frame, err)
+		}
+		ev.Frame = validRel
+		if _, exists := frames[validRel]; exists {
 			continue
 		}
-		frames[ev.Frame] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+		if framesDir == nil {
+			framesDir, err = openDirNoFollow(runRoot, "frames")
+			if err != nil {
+				return "", fmt.Errorf("open recording frames directory: %w", err)
+			}
+		}
+		baseName := strings.TrimPrefix(validRel, "frames/")
+		data, err := readFileNoFollow(framesDir, baseName)
+		if err != nil {
+			return "", fmt.Errorf("read frame %q for event %d: %w", validRel, ev.Seq, err)
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(data)); err != nil {
+			return "", fmt.Errorf("corrupt PNG frame %q for event %d: %w", validRel, ev.Seq, err)
+		}
+		frames[validRel] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
 	}
 
 	payload := htmlReplayPayload{
@@ -51,10 +88,10 @@ func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 		Events: events,
 		Frames: frames,
 	}
-	var jsonBuf bytes.Buffer
-	enc := json.NewEncoder(&jsonBuf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(payload); err != nil {
+	// Default json.Marshal escapes '<', '>', '&', U+2028, and U+2029, preventing
+	// any script-tag termination when embedded inside <script type="application/json">.
+	jsonBytes, err := json.Marshal(payload)
+	if err != nil {
 		return "", fmt.Errorf("encode replay payload: %w", err)
 	}
 
@@ -73,7 +110,7 @@ func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 		Session:     rec.Meta.Session,
 		Cols:        rec.Meta.Cols,
 		Rows:        rec.Meta.Rows,
-		PayloadJSON: template.JS(bytes.TrimSpace(jsonBuf.Bytes())),
+		PayloadJSON: template.JS(jsonBytes),
 	})
 	if err != nil {
 		return "", fmt.Errorf("render replay template: %w", err)
@@ -85,7 +122,7 @@ func GenerateHTMLReplay(rec *Recorder, outputPath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 		return "", fmt.Errorf("create output directory: %w", err)
 	}
-	if err := os.WriteFile(outputPath, out.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(outputPath, out.Bytes(), 0o600); err != nil {
 		return "", fmt.Errorf("write %s: %w", outputPath, err)
 	}
 	return outputPath, nil
@@ -126,6 +163,7 @@ const replayHTMLTemplate = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <title>taimux Flight Replay — {{.Session}} ({{.Cols}}x{{.Rows}})</title>
 <style>
   :root {
@@ -218,6 +256,13 @@ const replayHTMLTemplate = `<!DOCTYPE html>
     background: rgba(189,147,249,0.2);
     border-left: 3px solid var(--accent);
   }
+  .ev-elapsed {
+    color: var(--cyan);
+  }
+  .ev-summary {
+    color: var(--fg);
+    word-break: break-all;
+  }
   footer {
     padding: 10px 16px;
     background: var(--panel);
@@ -248,7 +293,7 @@ const replayHTMLTemplate = `<!DOCTYPE html>
 <header>
   <div>
     <strong>TAIMUX FLIGHT RECORDER</strong>
-    <span class="badge">{{.Session}} ({{.Cols}}x{{.Rows}})</span>
+    <span class="badge" id="session-badge">{{.Session}} ({{.Cols}}x{{.Rows}})</span>
   </div>
   <div id="clock-label">0ms / 0ms</div>
 </header>
@@ -275,8 +320,10 @@ const replayHTMLTemplate = `<!DOCTYPE html>
     <input type="checkbox" id="cap-idle" checked /> Cap idle &gt;2s
   </label>
 </footer>
+<script id="replay-data" type="application/json">{{.PayloadJSON}}</script>
 <script>
-const REPLAY_DATA = {{.PayloadJSON}};
+const rawPayloadEl = document.getElementById('replay-data');
+const REPLAY_DATA = JSON.parse(rawPayloadEl ? rawPayloadEl.textContent : '{}');
 const events = REPLAY_DATA.events || [];
 const frames = REPLAY_DATA.frames || {};
 const maxIdleGapMs = 2000;
@@ -296,10 +343,30 @@ scrubberEl.max = Math.max(0, events.length - 1);
 
 events.forEach((ev, idx) => {
   const li = document.createElement('li');
-  li.dataset.index = idx;
-  const exitBadge = ev.exit_code !== undefined ? ' [exit=' + ev.exit_code + ']' : '';
-  li.innerHTML = '<div><strong>#' + ev.seq + ' [' + ev.type + ']</strong> <span style="color:#8be9fd">+' + ev.elapsed_ms + 'ms</span>' + exitBadge + '</div>' +
-                 '<div style="color:#f8f8f2;word-break:break-all;">' + (ev.summary || '') + '</div>';
+  li.dataset.index = String(idx);
+
+  const headerDiv = document.createElement('div');
+  const titleStrong = document.createElement('strong');
+  titleStrong.textContent = '#' + String(ev.seq) + ' [' + String(ev.type || '') + ']';
+  headerDiv.appendChild(titleStrong);
+
+  headerDiv.appendChild(document.createTextNode(' '));
+
+  const elapsedSpan = document.createElement('span');
+  elapsedSpan.className = 'ev-elapsed';
+  elapsedSpan.textContent = '+' + String(ev.elapsed_ms) + 'ms';
+  headerDiv.appendChild(elapsedSpan);
+
+  if (ev.exit_code !== undefined && ev.exit_code !== null) {
+    headerDiv.appendChild(document.createTextNode(' [exit=' + String(ev.exit_code) + ']'));
+  }
+
+  const summaryDiv = document.createElement('div');
+  summaryDiv.className = 'ev-summary';
+  summaryDiv.textContent = ev.summary ? String(ev.summary) : '';
+
+  li.appendChild(headerDiv);
+  li.appendChild(summaryDiv);
   li.addEventListener('click', () => {
     pause();
     renderStep(idx);
@@ -314,8 +381,9 @@ function renderStep(idx) {
   const totalMs = events[events.length - 1].elapsed_ms || 0;
   clockLabel.textContent = cur.elapsed_ms + 'ms / ' + totalMs + 'ms (step ' + (currentIndex + 1) + '/' + events.length + ')';
   scrubberEl.value = currentIndex;
-  if (cur.frame && frames[cur.frame]) {
-    imgEl.src = frames[cur.frame];
+  const frameSrc = cur.frame && Object.prototype.hasOwnProperty.call(frames, cur.frame) ? frames[cur.frame] : '';
+  if (typeof frameSrc === 'string' && frameSrc.startsWith('data:image/png;base64,')) {
+    imgEl.src = frameSrc;
   }
   Array.from(timelineEl.children).forEach((el, i) => {
     el.classList.toggle('active', i === currentIndex);

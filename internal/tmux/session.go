@@ -22,6 +22,8 @@ type SessionInfo struct {
 	ID                string    `json:"id,omitempty"`
 	Protection        string    `json:"protection"`
 	PolicyVersion     int       `json:"policy_version,omitempty"`
+	RecordingRunID    string    `json:"recording_run_id,omitempty"`
+	RecordingDir      string    `json:"recording_dir,omitempty"`
 }
 
 // StartOptions configures a new taimux session.
@@ -241,7 +243,7 @@ SAVEHIST=0
 }
 
 // KillAll terminates the entire isolated tmux server and all its sessions.
-// SetSessionOption stores a custom user option (e.g. "@taimux_record_dir") on a session's window.
+// SetSessionOption stores a custom user option (e.g. "@taimux_tag") on a session's window.
 func (c *Client) SetSessionOption(ctx context.Context, name, option, value string) error {
 	_, stderr, err := c.run(ctx, false, "set-option", "-w", "-t", "="+name+":", option, value)
 	if err != nil {

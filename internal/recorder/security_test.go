@@ -1,4 +1,4 @@
-package recorder
+package recorder_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/adev/taimux/internal/app"
 	"github.com/adev/taimux/internal/config"
+	"github.com/adev/taimux/internal/recorder"
 	"github.com/adev/taimux/internal/sandbox"
 	"github.com/adev/taimux/internal/tmux"
 )
@@ -23,7 +24,7 @@ func TestSamplerUsesProtectedSessionEndpoint(t *testing.T) {
 	if _, err := c.Start(ctx, tmux.StartOptions{Name: "recorded", WorkDir: work, Command: []string{"/bin/sh"}, SandboxPolicy: sandbox.Policy{Enabled: true, Driver: "auto", WritablePaths: []string{work}}}); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := InitSession(t.TempDir(), "recorded", 120, 36)
+	rec, err := recorder.InitSession(t.TempDir(), "recorded", 120, 36)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestSamplerUsesProtectedSessionEndpoint(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSampler(samplerCtx, SamplerOptions{Client: c, Recorder: rec, Session: "recorded", Interval: 30 * time.Millisecond, Screenshot: config.Default().Screenshot})
+		done <- recorder.RunSampler(samplerCtx, recorder.SamplerOptions{Client: c, Recorder: rec, Session: "recorded", Interval: 30 * time.Millisecond, Screenshot: config.Default().Screenshot})
 	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

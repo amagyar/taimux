@@ -30,7 +30,7 @@ func NewServer(cfg config.Config, client *tmux.Client) *Server {
 	return &Server{
 		Config:  cfg,
 		Client:  client,
-		Service: app.New(client, cfg.Runtime.MaxOutputBytes),
+		Service: app.NewWithConfig(client, cfg),
 	}
 }
 

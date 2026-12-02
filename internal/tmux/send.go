@@ -67,6 +67,7 @@ type CaptureResult struct {
 	ScreenshotPath    string             `json:"screenshot_path,omitempty"`
 	ScreenshotWidth   int                `json:"screenshot_width,omitempty"`
 	ScreenshotHeight  int                `json:"screenshot_height,omitempty"`
+	RecordingError    string             `json:"recording_error,omitempty"`
 }
 
 // ErrWaitTimeout is returned when --settle or --wait-for exceeds --timeout.
