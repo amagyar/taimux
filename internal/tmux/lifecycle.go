@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,6 +23,9 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 		return nil, fmt.Errorf("invalid session name %q", name)
 	}
 	opts.Name = name
+	if err := opts.SandboxPolicy.Validate(); err != nil {
+		return nil, err
+	}
 	if opts.WorkDir == "" {
 		opts.WorkDir, err = os.Getwd()
 		if err != nil {
@@ -43,20 +47,45 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 		return nil, err
 	}
 	if rec, ok := r.Sessions[name]; ok {
-		if rec.Server.matches() {
+		if rec.isContained() {
 			probe := *c
 			probe.bound = true
-			probe.endpoint = rec.Endpoint
 			probe.record = &rec
-			_, stderr, probeErr := probe.runDirect(ctx, false, "has-session", "-t", rec.TmuxID)
-			if probeErr == nil {
+			inspFn := probe.containerInspector
+			if inspFn == nil {
+				inspFn = defaultInspectContainer
+			}
+			insp, inspErr := inspFn(ctx, rec.Runtime)
+			if inspErr != nil {
+				return nil, fmt.Errorf("session %q has unverified container state (%w); reconcile or kill it before reusing name", name, inspErr)
+			}
+			if insp.Exists && insp.Running {
 				return nil, fmt.Errorf("session %q already exists", name)
 			}
-			if !strings.Contains(strings.ToLower(stderr), "can't find session") {
-				return nil, fmt.Errorf("session %q has an unavailable endpoint; refusing to reuse it", name)
+			if insp.Exists && !insp.Running {
+				// Clean up exited container before removing stale record.
+				adapter := sandbox.NewEngineAdapter(rec.Runtime.Engine, "", nil)
+				if rmErr := sandbox.ForceRemoveContainer(ctx, adapter, rec.Runtime.ContainerID); rmErr != nil {
+					return nil, fmt.Errorf("session %q has stopped container %s that could not be cleaned up: %w", name, rec.Runtime.ContainerID, rmErr)
+				}
 			}
+			delete(r.Sessions, name)
+		} else {
+			if rec.Server.matches() {
+				probe := *c
+				probe.bound = true
+				probe.endpoint = rec.Endpoint
+				probe.record = &rec
+				_, stderr, probeErr := probe.runDirect(ctx, false, "has-session", "-t", rec.TmuxID)
+				if probeErr == nil {
+					return nil, fmt.Errorf("session %q already exists", name)
+				}
+				if !strings.Contains(strings.ToLower(stderr), "can't find session") {
+					return nil, fmt.Errorf("session %q has an unavailable endpoint; refusing to reuse it", name)
+				}
+			}
+			delete(r.Sessions, name)
 		}
-		delete(r.Sessions, name)
 	}
 	raw := *c
 	raw.bound = true
@@ -65,7 +94,18 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 	if raw.HasSession(ctx, name) {
 		return nil, fmt.Errorf("session %q already exists on the legacy namespace socket", name)
 	}
-	rec := sessionRecord{ID: randomSessionID(), Name: name, Protected: opts.SandboxPolicy.Enabled, PolicyVersion: policyVersion}
+	if opts.SandboxPolicy.EffectiveContainment() == sandbox.ContainmentFull {
+		return c.startContainedLocked(ctx, opts, r)
+	}
+	rec := sessionRecord{
+		ID:               randomSessionID(),
+		Name:             name,
+		ExecutionMode:    "native",
+		Transport:        transportNative,
+		TransportVersion: transportVersionV1,
+		Protected:        opts.SandboxPolicy.Enabled,
+		PolicyVersion:    policyVersion,
+	}
 	b := raw
 	b.record = &rec
 	if rec.Protected {
@@ -144,6 +184,7 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 			return nil, fmt.Errorf("set server lifetime: %w (%s)", err, stderr)
 		}
 	}
+	rec.CleanupScope = rec.effectiveCleanupScope()
 	r.Sessions[name] = rec
 	if err := c.writeRegistry(r); err != nil {
 		return nil, err
@@ -151,6 +192,8 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 	success = true
 	info.ID = rec.ID
 	info.PolicyVersion = rec.PolicyVersion
+	info.ExecutionMode = rec.effectiveExecutionMode()
+	info.CleanupScope = rec.effectiveCleanupScope()
 	info.Protection = "unrestricted"
 	if rec.Protected {
 		info.Protection = "protected"
@@ -245,8 +288,10 @@ func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
 	seen := map[string]bool{}
 	for i := range result {
 		result[i].Protection = "legacy_unverified"
+		result[i].ExecutionMode = "native"
+		result[i].CleanupScope = CleanupScopeUnverified
 		if rec, ok := r.Sessions[result[i].Name]; ok {
-			if rec.Endpoint != "" {
+			if rec.Endpoint != "" || rec.isContained() {
 				return nil, fmt.Errorf("session name %q collides with a registered endpoint", rec.Name)
 			}
 			if _, err := c.sessionClient(ctx, rec.Name); err != nil {
@@ -255,15 +300,23 @@ func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
 			result[i].ID = rec.ID
 			result[i].PolicyVersion = rec.PolicyVersion
 			result[i].Protection = "unrestricted"
+			result[i].ExecutionMode = rec.effectiveExecutionMode()
+			result[i].CleanupScope = rec.effectiveCleanupScope()
 			seen[rec.Name] = true
 		}
 	}
 	for name, rec := range r.Sessions {
-		if seen[name] || !rec.Server.matches() {
+		if seen[name] {
+			continue
+		}
+		if !rec.isContained() && !rec.Server.matches() {
 			continue
 		}
 		b, err := c.sessionClient(ctx, name)
 		if err != nil {
+			if rec.isContained() {
+				continue
+			}
 			return nil, err
 		}
 		list, err := b.listRaw(ctx)
@@ -275,6 +328,8 @@ func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
 				info.ID = rec.ID
 				info.PolicyVersion = rec.PolicyVersion
 				info.Protection = "protected"
+				info.ExecutionMode = rec.effectiveExecutionMode()
+				info.CleanupScope = rec.effectiveCleanupScope()
 				result = append(result, info)
 			}
 		}
@@ -288,6 +343,9 @@ func (c *Client) Kill(ctx context.Context, name string) error {
 		return fmt.Errorf("session name cannot be empty")
 	}
 	if c.bound && c.record != nil && c.record.Protected {
+		if c.record.isContained() {
+			return c.terminateContained(ctx, *c.record)
+		}
 		return c.terminateProtected(ctx, *c.record)
 	}
 	if !c.bound {
@@ -296,6 +354,9 @@ func (c *Client) Kill(ctx context.Context, name string) error {
 			return err
 		}
 		if rec, ok := r.Sessions[name]; ok && rec.Protected {
+			if rec.isContained() {
+				return c.terminateContained(ctx, rec)
+			}
 			return c.terminateProtected(ctx, rec)
 		}
 	}
@@ -388,6 +449,25 @@ func (c *Client) EmergencyKill(ctx context.Context, name, id string, expectedSer
 	if !ok {
 		if !strings.HasPrefix(id, "legacy:") {
 			if len(expectedServer) == 1 {
+				if strings.HasPrefix(expectedServer[0], "container:") {
+					// Format: container:<engine>:<containerID>
+					parts := strings.SplitN(strings.TrimPrefix(expectedServer[0], "container:"), ":", 2)
+					if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+						return fmt.Errorf("invalid expected container identity")
+					}
+					adapter := c.containerAdapter
+					if adapter == nil {
+						adapter = sandbox.NewEngineAdapter(parts[0], "", nil)
+					}
+					insp, inspErr := sandbox.InspectContainer(ctx, adapter, parts[1])
+					if inspErr != nil {
+						return fmt.Errorf("unconfirmed termination for container %s: %w", parts[1], inspErr)
+					}
+					if !insp.Exists || !insp.Running {
+						return nil
+					}
+					return fmt.Errorf("container %s is still running but missing from registry", parts[1])
+				}
 				fields := strings.SplitN(expectedServer[0], ":", 2)
 				if len(fields) != 2 {
 					return fmt.Errorf("invalid expected server identity")
@@ -426,6 +506,9 @@ func (c *Client) EmergencyKill(ctx context.Context, name, id string, expectedSer
 		return fmt.Errorf("emergency target identity mismatch for %q", name)
 	}
 	if rec.Protected {
+		if rec.isContained() {
+			return c.terminateContained(ctx, rec)
+		}
 		return c.terminateProtected(ctx, rec)
 	}
 	if !rec.Server.matches() {
@@ -442,6 +525,12 @@ func (c *Client) KillAll(ctx context.Context) error {
 	// Stop isolated protected servers without a preliminary IPC list/capture.
 	for _, rec := range r.Sessions {
 		if rec.Protected {
+			if rec.isContained() {
+				if err := c.terminateContained(ctx, rec); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := c.terminateProtected(ctx, rec); err != nil {
 				return err
 			}
@@ -505,4 +594,196 @@ func (c *Client) terminateProtected(ctx context.Context, rec sessionRecord) erro
 		return base.writeRegistry(r)
 	}
 	return nil
+}
+
+func (c *Client) startContainedLocked(ctx context.Context, opts StartOptions, r registry) (*SessionInfo, error) {
+	adapter, engineStatus, err := sandbox.ResolveFullEngine(ctx, opts.SandboxPolicy, runtime.GOOS, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	imgProbe, err := sandbox.ResolveAndProbeImage(ctx, adapter, opts.SandboxPolicy.EffectiveImage(), opts.Command)
+	if err != nil {
+		return nil, err
+	}
+	protectedRoot, err := stateRoot()
+	if err != nil {
+		return nil, err
+	}
+
+	sessionID := randomSessionID()
+	ownershipLabel := "own-" + randomSessionID()
+	cid, hostWorkDir, err := sandbox.LaunchProvisionalContainer(ctx, adapter, sandbox.ContainerLaunchConfig{
+		Namespace:      c.Socket,
+		SessionID:      sessionID,
+		SessionName:    opts.Name,
+		OwnershipLabel: ownershipLabel,
+		PolicyVersion:  policyVersion,
+		Policy:         opts.SandboxPolicy,
+		Image:          imgProbe,
+		ProtectedRoot:  protectedRoot,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	success := false
+	defer func() {
+		if !success {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = sandbox.ForceRemoveContainer(cleanCtx, adapter, cid)
+		}
+	}()
+
+	rec := sessionRecord{
+		ID:               sessionID,
+		Name:             opts.Name,
+		ExecutionMode:    "full",
+		Transport:        transportContainer,
+		TransportVersion: transportVersionV1,
+		CleanupScope:     CleanupScopeContainer,
+		PolicyVersion:    policyVersion,
+		Protected:        true,
+		Driver:           adapter.Engine,
+		Runtime: &containerRuntime{
+			Engine:         adapter.Engine,
+			EngineContext:  engineStatus.Context,
+			ContainerID:    cid,
+			OwnershipLabel: ownershipLabel,
+			ImageID:        imgProbe.ImageID,
+			SocketPath:     sandbox.ContainerSocketPath,
+			WorkDirHost:    hostWorkDir,
+			WorkDirGuest:   sandbox.ContainerWorkspaceDir,
+		},
+	}
+
+	b := *c
+	b.bound = true
+	b.endpoint = ""
+	b.record = &rec
+	b.containerAdapter = adapter
+
+	containedOpts := opts
+	containedOpts.WorkDir = sandbox.ContainerWorkspaceDir
+	if len(containedOpts.Command) == 0 {
+		containedOpts.Command = []string{imgProbe.DefaultShell}
+	}
+
+	info, err := b.startPane(ctx, containedOpts)
+	if err != nil {
+		return nil, err
+	}
+
+	meta, stderr, err := b.runDirect(ctx, false, "display-message", "-p", "-t", "="+opts.Name+":", "#{session_id}")
+	if err != nil {
+		return nil, fmt.Errorf("read contained session identity: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	rec.TmuxID = strings.TrimSpace(meta)
+	if rec.TmuxID == "" {
+		return nil, fmt.Errorf("missing contained tmux session identity")
+	}
+	if _, stderr, err := b.runDirect(ctx, false, "set-option", "-t", rec.TmuxID, "@taimux_id", rec.ID); err != nil {
+		return nil, fmt.Errorf("set contained session identity: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	if _, stderr, err := b.runDirect(ctx, false, "set-option", "-s", "exit-empty", "on"); err != nil {
+		return nil, fmt.Errorf("set contained server lifetime: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	if err := b.verifyContainerOwnership(ctx, rec); err != nil {
+		return nil, fmt.Errorf("provisional container ownership check failed: %w", err)
+	}
+
+	r.Sessions[opts.Name] = rec
+	if err := c.writeRegistry(r); err != nil {
+		return nil, err
+	}
+	success = true
+
+	info.ID = rec.ID
+	info.PolicyVersion = rec.PolicyVersion
+	info.Protection = "protected"
+	info.ExecutionMode = "full"
+	info.CleanupScope = CleanupScopeContainer
+	return info, nil
+}
+
+func (c *Client) terminateContained(ctx context.Context, rec sessionRecord) error {
+	if rec.Runtime == nil || rec.Runtime.ContainerID == "" {
+		return fmt.Errorf("session %q has incomplete container runtime ownership", rec.Name)
+	}
+	adapter := c.containerAdapter
+	if adapter == nil {
+		adapter = sandbox.NewEngineAdapter(rec.Runtime.Engine, "", nil)
+	}
+	// Verify engine context before tearing down so a switched VM/context cannot produce false confirmation.
+	status, probeErr := adapter.Probe(ctx)
+	if probeErr != nil {
+		c.markTeardownUnconfirmed(ctx, rec, probeErr)
+		return fmt.Errorf("unconfirmed termination of full session %q (container %s): %w", rec.Name, rec.Runtime.ContainerID, probeErr)
+	}
+	if rec.Runtime.EngineContext != "" && status.Context != "" && status.Context != rec.Runtime.EngineContext {
+		ctxErr := fmt.Errorf("engine context mismatch: expected %q, got %q", rec.Runtime.EngineContext, status.Context)
+		c.markTeardownUnconfirmed(ctx, rec, ctxErr)
+		return fmt.Errorf("unconfirmed termination of full session %q (container %s): %w", rec.Name, rec.Runtime.ContainerID, ctxErr)
+	}
+	// Verify container labels match if it still exists (never kill an unrelated container).
+	insp, inspErr := sandbox.InspectContainer(ctx, adapter, rec.Runtime.ContainerID)
+	if inspErr != nil {
+		c.markTeardownUnconfirmed(ctx, rec, inspErr)
+		return fmt.Errorf("unconfirmed termination of full session %q (container %s): %w", rec.Name, rec.Runtime.ContainerID, inspErr)
+	}
+	if insp.Exists {
+		if insp.ID != "" && insp.ID != rec.Runtime.ContainerID {
+			mismatchErr := fmt.Errorf("container ID mismatch: expected %s, got %s", rec.Runtime.ContainerID, insp.ID)
+			c.markTeardownUnconfirmed(ctx, rec, mismatchErr)
+			return fmt.Errorf("unconfirmed termination of full session %q: %w", rec.Name, mismatchErr)
+		}
+		if insp.Labels["taimux.session_id"] != rec.ID || insp.Labels["taimux.ownership"] != rec.Runtime.OwnershipLabel {
+			labelErr := fmt.Errorf("container %s ownership labels do not match session %q (%s)", rec.Runtime.ContainerID, rec.Name, rec.ID)
+			c.markTeardownUnconfirmed(ctx, rec, labelErr)
+			return fmt.Errorf("unconfirmed termination of full session %q: %w", rec.Name, labelErr)
+		}
+		if err := sandbox.ForceRemoveContainer(ctx, adapter, rec.Runtime.ContainerID); err != nil {
+			c.markTeardownUnconfirmed(ctx, rec, err)
+			return fmt.Errorf("unconfirmed termination of full session %q (container %s): %w", rec.Name, rec.Runtime.ContainerID, err)
+		}
+	}
+
+	base := *c
+	base.bound = false
+	unlock, err := base.lockRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	r, err := base.readRegistry()
+	if err != nil {
+		return err
+	}
+	if current, ok := r.Sessions[rec.Name]; ok && current.ID == rec.ID {
+		delete(r.Sessions, rec.Name)
+		return base.writeRegistry(r)
+	}
+	return nil
+}
+
+func (c *Client) markTeardownUnconfirmed(ctx context.Context, rec sessionRecord, cause error) {
+	base := *c
+	base.bound = false
+	lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	unlock, err := base.lockRegistry(lockCtx)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	r, err := base.readRegistry()
+	if err != nil {
+		return
+	}
+	if current, ok := r.Sessions[rec.Name]; ok && current.ID == rec.ID {
+		current.TeardownState = "unconfirmed"
+		current.TeardownError = cause.Error()
+		r.Sessions[rec.Name] = current
+		_ = base.writeRegistry(r)
+	}
 }

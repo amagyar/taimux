@@ -39,9 +39,13 @@ func (c *Client) Session(ctx context.Context, name string) (*SessionInfo, error)
 			continue
 		}
 		info.Protection = "legacy_unverified"
+		info.ExecutionMode = "native"
+		info.CleanupScope = CleanupScopeUnverified
 		if b.record != nil {
 			info.ID = b.record.ID
 			info.PolicyVersion = b.record.PolicyVersion
+			info.ExecutionMode = b.record.effectiveExecutionMode()
+			info.CleanupScope = b.record.effectiveCleanupScope()
 			info.Protection = "unrestricted"
 			if b.record.Protected {
 				info.Protection = "protected"

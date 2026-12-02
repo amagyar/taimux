@@ -80,6 +80,26 @@ func (s *Server) validateTool(ctx context.Context, name string, raw json.RawMess
 			}
 		}
 	}
+	if name == "taimux_start" {
+		if rawContainment, ok := fields["containment"]; ok {
+			var mode string
+			if err := json.Unmarshal(rawContainment, &mode); err != nil {
+				return &app.Error{Code: "invalid_argument", Message: "containment: must be a string"}
+			}
+			if mode != "native" && mode != "full" {
+				return &app.Error{Code: "invalid_argument", Message: "containment: must be \"native\" or \"full\""}
+			}
+		}
+		if rawEngine, ok := fields["engine"]; ok {
+			var eng string
+			if err := json.Unmarshal(rawEngine, &eng); err != nil {
+				return &app.Error{Code: "invalid_argument", Message: "engine: must be a string"}
+			}
+			if eng != "auto" && eng != "podman" && eng != "docker" {
+				return &app.Error{Code: "invalid_argument", Message: "engine: must be \"auto\", \"podman\", or \"docker\""}
+			}
+		}
+	}
 	if name == "taimux_capture" {
 		if cursorRaw, hasCursor := fields["cursor"]; hasCursor {
 			var cursor string

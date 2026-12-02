@@ -1,7 +1,6 @@
 package tmux
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -9,20 +8,23 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/adev/taimux/internal/sandbox"
 )
 
 // Client manages interactions with an isolated tmux server socket.
 type Client struct {
-	Binary         string
-	Socket         string
-	endpoint       string
-	bound          bool
-	record         *sessionRecord
-	helperBinary   string
-	stateDirectory string
-	watchTarget    string
+	Binary             string
+	Socket             string
+	endpoint           string
+	bound              bool
+	record             *sessionRecord
+	helperBinary       string
+	stateDirectory     string
+	watchTarget        string
+	containerAdapter   *sandbox.EngineAdapter
+	containerInspector func(ctx context.Context, rt *containerRuntime) (containerInspection, error)
 }
 
 // NewClient creates a new isolated tmux Client using the configured binary (or $PATH) and socket name.
@@ -108,43 +110,7 @@ func (c *Client) run(ctx context.Context, includeNullConfig bool, args ...string
 }
 
 func (c *Client) runDirect(ctx context.Context, includeNullConfig bool, args ...string) (string, string, error) {
-	if c.record != nil && c.record.Server.PID > 0 && !c.record.Server.matches() {
-		return "", "", fmt.Errorf("session server identity changed")
-	}
-	if c.record != nil && c.record.SocketInode != 0 {
-		fi, err := os.Lstat(c.endpoint)
-		if err != nil {
-			return "", "", fmt.Errorf("session socket unavailable: %w", err)
-		}
-		stat, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok || fi.Mode()&os.ModeSocket == 0 || stat.Ino != c.record.SocketInode || uint64(stat.Dev) != c.record.SocketDevice {
-			return "", "", fmt.Errorf("session socket identity changed")
-		}
-	}
-
-	args = append([]string(nil), args...)
-	if c.record != nil && c.record.TmuxID != "" {
-		for i, arg := range args {
-			if arg == "-t" && i+1 < len(args) {
-				target := args[i+1]
-				for _, prefix := range []string{"=" + c.record.Name, c.record.Name} {
-					if target == prefix || strings.HasPrefix(target, prefix+":") {
-						args[i+1] = c.record.TmuxID + strings.TrimPrefix(target, prefix)
-						break
-					}
-				}
-			}
-		}
-	}
-	fullArgs := append(c.baseArgs(includeNullConfig), args...)
-	cmd := exec.CommandContext(ctx, c.Binary, fullArgs...)
-	cmd.Env = cleanTmuxEnv(os.Environ())
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
+	return c.transport().Run(ctx, includeNullConfig, args...)
 }
 
 // cleanTmuxEnv strips inherited TMUX variables so nested calls don't target the outer server.
@@ -217,30 +183,13 @@ func (c *Client) ensureWritableClient(ctx context.Context, session string) (stri
 		return writable, nil
 	}
 
-	r, w, err := os.Pipe()
+	w, ended, controlError, err := c.transport().StartControlClient(ctx, c.sessionTarget(session))
 	if err != nil {
-		return "", fmt.Errorf("create control client pipe: %w", err)
+		return "", err
 	}
-	ctrlArgs := append(c.baseArgs(false), "-C", "attach-session", "-t", c.sessionTarget(session), "-f", "ignore-size")
-	cmd := exec.Command(c.Binary, ctrlArgs...)
-	cmd.Env = cleanTmuxEnv(os.Environ())
-	cmd.Stdin = r
-	var controlError bytes.Buffer
-	cmd.Stderr = &controlError
-	if err := cmd.Start(); err != nil {
-		_ = r.Close()
-		_ = w.Close()
-		return "", fmt.Errorf("start control client: %w", err)
-	}
-	_ = r.Close()
-	ended := make(chan error, 1)
-	go func() {
-		err := cmd.Wait()
-		_ = w.Close()
-		ended <- err
-	}()
+	_ = w
 
-	deadline := time.Now().Add(1 * time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-ended:
@@ -250,7 +199,7 @@ func (c *Client) ensureWritableClient(ctx context.Context, session string) (stri
 		if writable, err := c.findWritableClient(ctx, session); err == nil && writable != "" {
 			return writable, nil
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
 	out, stderr, listErr := c.run(ctx, false, "list-clients", "-t", "="+session, "-F", "#{client_name}\t#{client_readonly}\t#{client_control_mode}")
 	return "", fmt.Errorf("timed out waiting for control client to attach to session %q (%q, %s, %v)", session, out, stderr, listErr)

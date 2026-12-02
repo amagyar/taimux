@@ -138,3 +138,58 @@ recording:
 		t.Errorf("expected CLI override recording.output_dir=/tmp/custom-rec, got %s", cfgWithOverrides.Recording.OutputDir)
 	}
 }
+
+func TestContainmentConfigDefaultsAndPrecedence(t *testing.T) {
+	def := Default()
+	if def.Sandbox.Containment != "native" {
+		t.Fatalf("expected default containment=native, got %q", def.Sandbox.Containment)
+	}
+	if def.Sandbox.Engine != "auto" {
+		t.Fatalf("expected default engine=auto, got %q", def.Sandbox.Engine)
+	}
+
+	tmpDir := t.TempDir()
+	globalPath := filepath.Join(tmpDir, "global.yaml")
+	if err := os.WriteFile(globalPath, []byte("sandbox:\n  enabled: true\n  containment: full\n  engine: podman\n  image: ghcr.io/example/global:latest\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projectDir := filepath.Join(tmpDir, "proj")
+	if err := os.MkdirAll(projectDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, ".taimux.yaml"), []byte("sandbox:\n  containment: native\n  engine: docker\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadFromPaths(globalPath, projectDir, nil)
+	if err != nil {
+		t.Fatalf("LoadFromPaths failed: %v", err)
+	}
+	if cfg.Sandbox.Containment != "native" || cfg.Sandbox.Engine != "docker" || cfg.Sandbox.Image != "ghcr.io/example/global:latest" {
+		t.Fatalf("unexpected merged containment config: %+v", cfg.Sandbox)
+	}
+
+	cliMode := "full"
+	cliEngine := "podman"
+	cliImg := "localhost/taimux-test:v1"
+	cfg, err = LoadFromPaths(globalPath, projectDir, &Overrides{
+		SandboxContainment: &cliMode,
+		SandboxEngine:      &cliEngine,
+		SandboxImage:       &cliImg,
+	})
+	if err != nil {
+		t.Fatalf("LoadFromPaths with overrides failed: %v", err)
+	}
+	if cfg.Sandbox.Containment != "full" || cfg.Sandbox.Engine != "podman" || cfg.Sandbox.Image != "localhost/taimux-test:v1" {
+		t.Fatalf("CLI overrides did not take precedence: %+v", cfg.Sandbox)
+	}
+
+	badMode := "vm-magic"
+	if _, err := LoadFromPaths("", projectDir, &Overrides{SandboxContainment: &badMode}); err == nil {
+		t.Fatalf("expected error for invalid containment mode")
+	}
+	badEngine := "containerd"
+	if _, err := LoadFromPaths("", projectDir, &Overrides{SandboxEngine: &badEngine}); err == nil {
+		t.Fatalf("expected error for invalid sandbox engine")
+	}
+}

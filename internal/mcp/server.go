@@ -143,11 +143,15 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	switch name {
 	case "taimux_start":
 		var args struct {
-			Name    string `json:"name"`
-			Cols    int    `json:"cols"`
-			Rows    int    `json:"rows"`
-			Command string `json:"command"`
-			WorkDir string `json:"workdir"`
+			Name        string `json:"name"`
+			Cols        int    `json:"cols"`
+			Rows        int    `json:"rows"`
+			Command     string `json:"command"`
+			WorkDir     string `json:"workdir"`
+			Sandbox     *bool  `json:"sandbox"`
+			Containment string `json:"containment"`
+			Engine      string `json:"engine"`
+			Image       string `json:"image"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errorToolResult(err)
@@ -168,7 +172,20 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if strings.TrimSpace(args.Command) != "" {
 			cmdSlice = []string{"/bin/sh", "-c", args.Command}
 		}
-		policy := sandbox.PolicyFromConfig(s.Config.Sandbox, wd)
+		sbCfg := s.Config.Sandbox
+		if args.Sandbox != nil {
+			sbCfg.Enabled = *args.Sandbox
+		}
+		if strings.TrimSpace(args.Containment) != "" {
+			sbCfg.Containment = strings.TrimSpace(args.Containment)
+		}
+		if strings.TrimSpace(args.Engine) != "" {
+			sbCfg.Engine = strings.TrimSpace(args.Engine)
+		}
+		if strings.TrimSpace(args.Image) != "" {
+			sbCfg.Image = strings.TrimSpace(args.Image)
+		}
+		policy := sandbox.PolicyFromConfig(sbCfg, wd)
 		info, err := s.Service.Start(ctx, tmux.StartOptions{
 			Name:          args.Name,
 			Cols:          cols,
@@ -571,11 +588,15 @@ func ToolDefinitions() []ToolDefinition {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name":    map[string]any{"type": "string", "description": "Unique session name"},
-					"cols":    map[string]any{"type": "integer", "description": "Viewport width in columns (default 120)"},
-					"rows":    map[string]any{"type": "integer", "description": "Viewport height in rows (default 36)"},
-					"command": map[string]any{"type": "string", "description": "Optional initial command to run"},
-					"workdir": map[string]any{"type": "string", "description": "Optional working directory"},
+					"name":        map[string]any{"type": "string", "description": "Unique session name"},
+					"cols":        map[string]any{"type": "integer", "description": "Viewport width in columns (default 120)"},
+					"rows":        map[string]any{"type": "integer", "description": "Viewport height in rows (default 36)"},
+					"command":     map[string]any{"type": "string", "description": "Optional initial command to run"},
+					"workdir":     map[string]any{"type": "string", "description": "Optional working directory"},
+					"sandbox":     map[string]any{"type": "boolean", "description": "Override sandboxing enabled state for this session"},
+					"containment": map[string]any{"type": "string", "enum": []string{"native", "full"}, "description": "Session containment mode (native default, or full container-backed containment requiring sandbox: true)"},
+					"engine":      map[string]any{"type": "string", "enum": []string{"auto", "podman", "docker"}, "description": "Container engine selector for full containment (auto, podman, docker)"},
+					"image":       map[string]any{"type": "string", "description": "Optional Linux OCI image for full containment"},
 				},
 				"required": []string{"name"},
 			},

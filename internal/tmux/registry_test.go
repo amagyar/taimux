@@ -204,3 +204,200 @@ func TestLegacyNamespaceDiscoveryAndKillIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestVersionedRegistryAndContainerOwnership(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "safe")
+	c := &Client{Socket: "versioned-reg-test", stateDirectory: dir}
+	ns, err := c.registryDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Existing v1 native record remains readable.
+	v1JSON := `{
+  "version": 1,
+  "namespace": "versioned-reg-test",
+  "sessions": {
+    "legacy-native": {
+      "id": "abc123",
+      "name": "legacy-native",
+      "policy_version": 1,
+      "protected": false,
+      "server": {"pid": 4242, "start": "100"},
+      "tmux_id": "$1"
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(ns, "registry.json"), []byte(v1JSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.readRegistry()
+	if err != nil {
+		t.Fatalf("expected v1 native registry to remain readable: %v", err)
+	}
+	rec := r.Sessions["legacy-native"]
+	if rec.effectiveTransport() != transportNative || rec.effectiveExecutionMode() != "native" || rec.effectiveCleanupScope() != CleanupScopeProcessTree {
+		t.Fatalf("unexpected effective metadata for v1 native record: %+v", rec)
+	}
+
+	// 2. Unknown transport fails explicitly.
+	unknownTransportJSON := `{
+  "version": 2,
+  "namespace": "versioned-reg-test",
+  "sessions": {
+    "bad": {
+      "id": "abc123",
+      "name": "bad",
+      "transport": "remote-ssh",
+      "transport_version": 1,
+      "policy_version": 1,
+      "protected": true,
+      "tmux_id": "$1"
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(ns, "registry.json"), []byte(unknownTransportJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.readRegistry(); err == nil || !strings.Contains(err.Error(), "unsupported transport") {
+		t.Fatalf("expected unsupported transport error, got %v", err)
+	}
+
+	// 3. Unknown container transport version fails explicitly.
+	unknownVerJSON := `{
+  "version": 2,
+  "namespace": "versioned-reg-test",
+  "sessions": {
+    "badver": {
+      "id": "abc123",
+      "name": "badver",
+      "execution_mode": "full",
+      "transport": "container",
+      "transport_version": 99,
+      "policy_version": 1,
+      "protected": true,
+      "tmux_id": "$1",
+      "runtime": {
+        "engine": "podman",
+        "container_id": "cid-1",
+        "ownership_label": "own-1",
+        "image_id": "sha256:deadbeef",
+        "socket_path": "/run/taimux/tmux.sock"
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(ns, "registry.json"), []byte(unknownVerJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.readRegistry(); err == nil || !strings.Contains(err.Error(), "unsupported container transport version") {
+		t.Fatalf("expected unsupported container transport version error, got %v", err)
+	}
+
+	// 4. Contained record with synthesized host PID must be rejected.
+	synthPIDJSON := `{
+  "version": 2,
+  "namespace": "versioned-reg-test",
+  "sessions": {
+    "synth": {
+      "id": "abc123",
+      "name": "synth",
+      "execution_mode": "full",
+      "transport": "container",
+      "transport_version": 1,
+      "policy_version": 1,
+      "protected": true,
+      "server": {"pid": 1234, "start": "1"},
+      "tmux_id": "$1",
+      "runtime": {
+        "engine": "podman",
+        "container_id": "cid-1",
+        "ownership_label": "own-1",
+        "image_id": "sha256:deadbeef",
+        "socket_path": "/run/taimux/tmux.sock"
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(ns, "registry.json"), []byte(synthPIDJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.readRegistry(); err == nil || !strings.Contains(err.Error(), "must not be synthesized") {
+		t.Fatalf("expected synthesized host PID rejection, got %v", err)
+	}
+
+	// 5. Valid container record: verify ownership rejects replacement container ID or changed engine context.
+	fullRec := sessionRecord{
+		ID:               "sess-full-1",
+		Name:             "contained",
+		ExecutionMode:    "full",
+		Transport:        transportContainer,
+		TransportVersion: transportVersionV1,
+		CleanupScope:     CleanupScopeContainer,
+		PolicyVersion:    policyVersion,
+		Protected:        true,
+		Driver:           "podman",
+		TmuxID:           "$1",
+		Runtime: &containerRuntime{
+			Engine:         "podman",
+			EngineContext:  "podman-apple",
+			ContainerID:    "cid-immutable-1",
+			ContainerName:  "taimux-contained",
+			OwnershipLabel: "own-token-1",
+			ImageID:        "sha256:img1",
+			SocketPath:     "/run/taimux/tmux.sock",
+		},
+	}
+	validReg := registry{Version: registryVersionCurrent, Namespace: c.Socket, Sessions: map[string]sessionRecord{"contained": fullRec}}
+	if err := c.writeRegistry(validReg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.readRegistry(); err != nil {
+		t.Fatalf("expected valid container registry to read cleanly: %v", err)
+	}
+
+	// Replacement container with same name but different ID must fail.
+	c.containerInspector = func(_ context.Context, _ *containerRuntime) (containerInspection, error) {
+		return containerInspection{
+			Exists:        true,
+			Running:       true,
+			ContainerID:   "cid-replacement-2",
+			EngineContext: "podman-apple",
+			ImageID:       "sha256:img1",
+			Labels:        map[string]string{"taimux.session_id": "sess-full-1", "taimux.namespace": c.Socket, "taimux.ownership": "own-token-1"},
+		}, nil
+	}
+	if err := c.verifyContainerOwnership(context.Background(), fullRec); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+		t.Fatalf("expected container ID mismatch error, got %v", err)
+	}
+
+	// Changed engine context must fail.
+	c.containerInspector = func(_ context.Context, _ *containerRuntime) (containerInspection, error) {
+		return containerInspection{
+			Exists:        true,
+			Running:       true,
+			ContainerID:   "cid-immutable-1",
+			EngineContext: "podman-other-vm",
+			ImageID:       "sha256:img1",
+			Labels:        map[string]string{"taimux.session_id": "sess-full-1", "taimux.namespace": c.Socket, "taimux.ownership": "own-token-1"},
+		}, nil
+	}
+	if err := c.verifyContainerOwnership(context.Background(), fullRec); err == nil || !strings.Contains(err.Error(), "engine context changed") {
+		t.Fatalf("expected engine context changed error, got %v", err)
+	}
+
+	// Matching immutable identity, context, image, and labels succeeds.
+	c.containerInspector = func(_ context.Context, _ *containerRuntime) (containerInspection, error) {
+		return containerInspection{
+			Exists:        true,
+			Running:       true,
+			ContainerID:   "cid-immutable-1",
+			EngineContext: "podman-apple",
+			ImageID:       "sha256:img1",
+			Labels:        map[string]string{"taimux.session_id": "sess-full-1", "taimux.namespace": c.Socket, "taimux.ownership": "own-token-1"},
+		}, nil
+	}
+	if err := c.verifyContainerOwnership(context.Background(), fullRec); err != nil {
+		t.Fatalf("expected matching container ownership to pass, got %v", err)
+	}
+}

@@ -89,6 +89,9 @@ func (s *Service) Start(ctx context.Context, opts tmux.StartOptions) (*tmux.Sess
 	if opts.Cols < 0 || opts.Rows < 0 || opts.Cols > 4096 || opts.Rows > 4096 {
 		return nil, invalid("viewport", "dimensions must be between 1 and 4096 cells, or 0 for the default")
 	}
+	if err := opts.SandboxPolicy.Validate(); err != nil {
+		return nil, invalid("sandbox", err.Error())
+	}
 	info, err := s.Client.Start(ctx, opts)
 	if err != nil {
 		return info, applicationError(err)
@@ -113,10 +116,19 @@ func (s *Service) List(ctx context.Context) ([]tmux.SessionInfo, error) { return
 func (s *Service) Kill(ctx context.Context, name string) error {
 	bound, err := s.Client.Bind(ctx, name)
 	if err != nil {
-		return applicationError(err)
+		// Responsive tmux is not required to terminate a registered protected/full
+		// session or reconcile an unconfirmed teardown.
+		if killErr := s.Client.Kill(ctx, name); killErr == nil {
+			return nil
+		} else {
+			return applicationError(killErr)
+		}
 	}
 	info, err := bound.Session(ctx, name)
 	if err != nil {
+		if killErr := bound.Kill(ctx, name); killErr == nil {
+			return nil
+		}
 		return err
 	}
 	finalSnap, _ := bound.Capture(ctx, tmux.CaptureOptions{Session: name, IncludeANSI: true})
@@ -152,12 +164,36 @@ func (s *Service) KillAll(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return s.Client.KillAll(ctx)
 }
 
 func (s *Service) Exec(ctx context.Context, opts tmux.ExecOptions) (*tmux.ExecResult, error) {
 	if opts.Timeout < 0 {
 		return nil, invalid("timeout", "must be nonnegative")
+	}
+	if info, err := s.Client.Session(ctx, opts.Session); err == nil && info.ExecutionMode == "full" {
+		res, execErr := s.Client.ExecContained(ctx, opts)
+		if dir, dirErr := existingRuntimeDir(s.Client.Socket, info.ID); dirErr == nil {
+			var exitCode *int
+			if res != nil && !res.TimedOut {
+				ec := res.ExitCode
+				exitCode = &ec
+			}
+			snap, _ := s.Client.Capture(context.WithoutCancel(ctx), tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true})
+			evType := "exec"
+			if res != nil && res.TimedOut {
+				evType = "exec_timeout"
+			}
+			if recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
+				Type:     evType,
+				Summary:  opts.Command,
+				ExitCode: exitCode,
+				Snapshot: snap,
+			}); recErr != nil && res != nil {
+				res.RecordingError = recErr.Error()
+			}
+		}
+		return res, execErr
 	}
 	job, err := s.Submit(ctx, SubmitOptions{Session: opts.Session, Command: opts.Command})
 	if err != nil {

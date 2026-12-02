@@ -11,15 +11,76 @@ import (
 	"github.com/adev/taimux/internal/config"
 )
 
+const (
+	ContainmentNative = "native"
+	ContainmentFull   = "full"
+
+	EngineAuto   = "auto"
+	EnginePodman = "podman"
+	EngineDocker = "docker"
+)
+
 // Policy defines the filesystem and network constraints applied when wrapping a command.
 type Policy struct {
 	Enabled       bool
+	Containment   string
+	Engine        string
 	Driver        string
 	AllowNetwork  bool
 	WritablePaths []string
 	WorkDir       string
+	Image         string
 	DockerImage   string
 	CustomCommand []string
+}
+
+// EffectiveContainment returns the normalized containment mode, defaulting to native.
+func (p Policy) EffectiveContainment() string {
+	c := strings.ToLower(strings.TrimSpace(p.Containment))
+	if c == "" {
+		return ContainmentNative
+	}
+	return c
+}
+
+// EffectiveEngine returns the normalized full-containment engine selector, defaulting to auto.
+func (p Policy) EffectiveEngine() string {
+	e := strings.ToLower(strings.TrimSpace(p.Engine))
+	if e == "" {
+		return EngineAuto
+	}
+	return e
+}
+
+// EffectiveImage returns the configured OCI image, preferring Image over DockerImage.
+func (p Policy) EffectiveImage() string {
+	if img := strings.TrimSpace(p.Image); img != "" {
+		return img
+	}
+	if img := strings.TrimSpace(p.DockerImage); img != "" {
+		return img
+	}
+	return "alpine:latest"
+}
+
+// Validate checks for invalid or contradictory containment and sandbox settings.
+func (p Policy) Validate() error {
+	containment := p.EffectiveContainment()
+	switch containment {
+	case ContainmentNative, ContainmentFull:
+	default:
+		return fmt.Errorf("invalid sandbox containment mode %q: must be %q or %q", p.Containment, ContainmentNative, ContainmentFull)
+	}
+	engine := p.EffectiveEngine()
+	switch engine {
+	case EngineAuto, EnginePodman, EngineDocker:
+	default:
+		return fmt.Errorf("invalid sandbox engine %q: must be %q, %q, or %q", p.Engine, EngineAuto, EnginePodman, EngineDocker)
+	}
+	if containment == ContainmentFull && !p.Enabled {
+		return fmt.Errorf("full containment requires sandboxing to be enabled (sandbox.enabled: true); refusing to run unrestricted or fall back to native")
+	}
+	return nil
 }
 
 // PolicyFromConfig constructs a sandbox Policy from config.SandboxConfig and a working directory.
@@ -28,16 +89,30 @@ func PolicyFromConfig(cfg config.SandboxConfig, workDir string) Policy {
 	if len(writable) == 0 {
 		writable = []string{".", "/tmp"}
 	}
-	img := cfg.DockerImage
+	img := strings.TrimSpace(cfg.Image)
+	if img == "" {
+		img = strings.TrimSpace(cfg.DockerImage)
+	}
 	if img == "" {
 		img = "alpine:latest"
 	}
+	containment := strings.ToLower(strings.TrimSpace(cfg.Containment))
+	if containment == "" {
+		containment = ContainmentNative
+	}
+	engine := strings.ToLower(strings.TrimSpace(cfg.Engine))
+	if engine == "" {
+		engine = EngineAuto
+	}
 	return Policy{
 		Enabled:       cfg.Enabled,
+		Containment:   containment,
+		Engine:        engine,
 		Driver:        cfg.Driver,
 		AllowNetwork:  cfg.AllowNetwork,
 		WritablePaths: writable,
 		WorkDir:       workDir,
+		Image:         img,
 		DockerImage:   img,
 		CustomCommand: cfg.CustomCommand,
 	}

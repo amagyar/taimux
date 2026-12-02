@@ -26,8 +26,52 @@ func (s *ServerSpec) Close() {
 	}
 }
 
+// NativeCleanupScope describes the termination scope guaranteed by native execution
+// for the given driver and sandbox enabled state.
+func NativeCleanupScope(driver string, enabled bool) string {
+	if !enabled {
+		return "process_tree"
+	}
+	switch strings.ToLower(strings.TrimSpace(driver)) {
+	case "seatbelt":
+		return "inherited_os_session"
+	case "bwrap":
+		return "pid_namespace"
+	default:
+		return "process_tree"
+	}
+}
+
+// FullContainmentSupport reports whether full containment is verified and supported
+// for the requested policy on the current host platform.
+func FullContainmentSupport(p Policy) (string, error) {
+	fullPolicy := p
+	fullPolicy.Containment = ContainmentFull
+	fullPolicy.Enabled = true
+	if err := fullPolicy.Validate(); err != nil {
+		return fullPolicy.EffectiveEngine(), err
+	}
+	return fullContainmentSupport(fullPolicy)
+}
+
+func fullContainmentSupport(p Policy) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	adapter, _, err := ResolveFullEngine(ctx, p, runtime.GOOS, OSCommandRunner{}, DefaultCapabilityMatrix)
+	if err != nil {
+		return p.EffectiveEngine(), err
+	}
+	return adapter.Engine, nil
+}
+
 // ServerSupport reports enforcement capability separately from installation.
 func ServerSupport(p Policy) (string, error) {
+	if err := p.Validate(); err != nil {
+		return p.EffectiveContainment(), err
+	}
+	if p.EffectiveContainment() == ContainmentFull {
+		return fullContainmentSupport(p)
+	}
 	name := strings.ToLower(strings.TrimSpace(p.Driver))
 	if name == "" || name == "none" {
 		return name, fmt.Errorf("enabled sandbox requires an enforcing driver; %q cannot protect a session", name)

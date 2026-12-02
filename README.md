@@ -244,7 +244,7 @@ Standalone HTML exports embed frames and timeline data as HTML-escaped JSON rend
 
 | Tool Name | Required Args | Optional Args | Description |
 | :--- | :--- | :--- | :--- |
-| `taimux_start` | `name` | `cols`, `rows`, `command`, `workdir` | Starts an isolated session with `window-size manual`. |
+| `taimux_start` | `name` | `cols`, `rows`, `command`, `workdir`, `sandbox`, `containment`, `engine`, `image` | Starts an isolated session with `window-size manual` (`containment`: `native` default or `full`). |
 | `taimux_list` | *(none)* | *(none)* | Lists active sessions on the isolated `taimux` socket. |
 | `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions. |
 | `taimux_exec` | `name`, `command` | `timeout_ms`, `kill_on_timeout` | Runs a shell command synchronously and returns isolated output + exit code. |
@@ -270,6 +270,9 @@ viewport:
 
 sandbox:
   enabled: false
+  containment: native # native (default) or full (dedicated Linux container; requires enabled: true)
+  engine: auto # auto, podman, or docker (used only when containment: full)
+  image: "" # Optional Linux OCI image with tmux and shell (falls back to docker_image)
   driver: auto # auto (seatbelt on macOS, bwrap on Linux), seatbelt, bwrap, docker, custom, none
   allow_network: true
   writable_paths:
@@ -320,7 +323,35 @@ A missing backend, unsupported configuration, or failed confinement setup return
 
 `--socket` selects a logical namespace. Unrestricted sessions use its conventional tmux socket; each protected session has a separate endpoint. Use `taimux ls`, `attach`, `capture`, and `kill` (or MCP equivalents) to address all sessions. Raw `tmux -L taimux` only lists the conventional server. `kill --all` operates on the selected namespace and leaves other namespaces and personal tmux untouched.
 
-Session JSON includes an immutable `id`, `protection`, and `policy_version`. Protection is `protected`, `unrestricted`, or `legacy_unverified`. `taimux doctor --format json` distinguishes backend installation (`sandbox_available`) from complete-server support (`sandbox_supported`, with `sandbox_reason`) and reports session protection. Sessions created by older versions have unverified protection; restart them to obtain the corrected boundary. Attaching a watcher does not upgrade a legacy sandbox.
+Session JSON includes an immutable `id`, `execution_mode` (`native` or `full`), `cleanup_scope`, `protection` (`protected`, `unrestricted`, or `legacy_unverified`), and `policy_version`. `taimux doctor --format json` distinguishes native backend installation (`sandbox_available`) and native complete-server support (`sandbox_supported`, `native_cleanup_scope`) from verified full containment support (`full_containment_engine`, `full_containment_supported`, `full_containment_reason`, `full_containment_cleanup_scope`). Sessions created by older versions have unverified protection; restart them to obtain the corrected boundary. Attaching a watcher does not upgrade a legacy sandbox.
+
+### Native vs. full containment
+
+| Mode | Execution Boundary | Cleanup Scope (`cleanup_scope`) | Daemon-Inclusive Teardown |
+| :--- | :--- | :--- | :--- |
+| `native` (default, macOS Seatbelt) | Host macOS `sandbox-exec` server | `inherited_os_session` | Covers tracked inherited OS sessions and ordinary reparented children; descendants that call `setsid()` retain sandbox restrictions but are outside termination scope. |
+| `native` (default, Linux Bubblewrap) | Host Linux `bwrap` user/PID/net namespace | `pid_namespace` | PID namespace teardown covers descendants inside the namespace. |
+| `native` (unrestricted) | Host tmux server (`sandbox.enabled: false`) | `process_tree` | Best-effort tracked process tree cleanup. |
+| `full` (opt-in) | Dedicated Linux container per session | `dedicated_container` | Verified whole-environment teardown including double-fork/`setsid()` daemons and detached streams. |
+
+Full containment is opt-in via `sandbox.containment: full` (requiring `sandbox.enabled: true`), CLI `--containment full --sandbox`, or MCP `taimux_start` (`"containment": "full", "sandbox": true`). Full requests never fall back to native or unrestricted execution; unverified engine/platform/policy combinations fail explicitly.
+
+#### Workspace, runtime, and recording path mapping (full containment)
+
+- **Workspace**: The session's `workdir` is bind-mounted at `/workspace` inside the container (`rw` if covered by `writable_paths`, `ro` otherwise). Additional explicitly permitted paths outside `workdir` (excluding host `/tmp`, `/run`, `/var/run`, host engine sockets, and host state directories) are mounted under `/writable/<n>`.
+- **Private runtime storage**: Container `/tmp` and `/run/taimux` (tmux control socket `/run/taimux/tmux.sock` and stateful exec wrapper/completion channels) are private per-container `tmpfs` mounts. The host registry (`/tmp/taimux-state-<uid>`) and host runtime directories are never mounted into the container.
+- **Screenshots & recordings**: Capture text/ANSI is fetched over the container transport, while PNG rasterization, screenshot output, and flight recording storage (`events.jsonl` and `frames/`) remain on the host.
+- **Linux image setup**: Build the included Linux image recipe with `podman build -t localhost/taimux-sandbox:latest -f containers/Containerfile containers` and set `sandbox.image: localhost/taimux-sandbox:latest`.
+- **Interactive & watch attachment**: Interactive `taimux attach` uses a runtime-backed PTY with `-f ignore-size` and restores host terminal state on exit or cancellation. `taimux attach -w` runs a host-owned read-only terminal proxy: ordinary typing is dropped on the host, `Ctrl+B d` detaches only that viewer, and `Ctrl+K` (including after `Ctrl+B` or `Escape`) invokes host-owned teardown for the captured immutable container ID without executing any host helper from inside the container. If the container runtime is unreachable during emergency teardown, the watch command exits non-zero, reports the target session and container ID, and retains the ownership record for later reconciliation.
+- **Recovery & reconciliation**: Run `taimux doctor` (or `taimux doctor --format json`) to inspect `reconcile_issues` for any unconfirmed teardowns, runtime outages, context mismatches, or stale records. If a container runtime or VM was temporarily unavailable, restore it (e.g. `podman machine start`) and re-run `taimux kill <name>` to confirm termination and clear the record. Recovery never downgrades full sessions to native execution and never touches unrelated containers or namespaces.
+
+#### Full-containment support matrix
+
+| Engine | Host OS | Policy (`allow_network`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `podman` | macOS (`darwin`) | `false` / `true` | **Enabled (verified)** | Verified via live Podman macOS VM (`applehv`) conformance: read-only rootfs, private `/tmp` & `/run/taimux`, VirtioFS host-socket denial, interactive/watch PTY proxy, and double-fork/`setsid()` daemon teardown. |
+| `podman` | Linux (`linux`) | `false` / `true` | **Disabled (unverified)** | Disabled in the capability gate until verified by a live Linux host conformance run. |
+| `docker` | macOS / Linux | `false` / `true` | **Disabled (unverified)** | Disabled in the capability gate until verified by live Docker conformance runs. |
 
 Owner-only registry metadata lives under `/tmp/taimux-state-<uid>` (resolved to its canonical path). This fixed control location lets every protected session exclude host control metadata, even when temporary-directory writes are allowed. Registry corruption or endpoint/process identity mismatch fails explicitly instead of redirecting requests to another server. Host control uses a socket hard link in protected state, rather than trusting a pathname writable by the pane. Bound clients also disable automatic server creation, so a server dying during a request cannot trigger an unrestricted replacement. Session control sockets are pinned to their original filesystem identity, and watch termination uses the identity captured at attachment so reusing a display name cannot redirect a stale watcher.
 

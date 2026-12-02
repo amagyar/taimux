@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -37,9 +38,12 @@ type ViewportConfig struct {
 // SandboxConfig configures process sandboxing for spawned sessions.
 type SandboxConfig struct {
 	Enabled       bool     `yaml:"enabled"`
+	Containment   string   `yaml:"containment"`
+	Engine        string   `yaml:"engine"`
 	Driver        string   `yaml:"driver"`
 	AllowNetwork  bool     `yaml:"allow_network"`
 	WritablePaths []string `yaml:"writable_paths"`
+	Image         string   `yaml:"image"`
 	DockerImage   string   `yaml:"docker_image"`
 	CustomCommand []string `yaml:"custom_command"`
 }
@@ -63,20 +67,23 @@ type RecordingConfig struct {
 
 // Overrides holds optional CLI flag overrides applied on top of YAML configs.
 type Overrides struct {
-	TmuxBinary       *string
-	TmuxSocket       *string
-	Cols             *int
-	Rows             *int
-	SandboxEnabled   *bool
-	SandboxDriver    *string
-	AllowNetwork     *bool
-	Font             *string
-	ShowCursor       *bool
-	Ruler            *bool
-	OutputDir        *string
-	RecordingEnabled *bool
-	RecordingDir     *string
-	RecordingIntMs   *int
+	TmuxBinary         *string
+	TmuxSocket         *string
+	Cols               *int
+	Rows               *int
+	SandboxEnabled     *bool
+	SandboxContainment *string
+	SandboxEngine      *string
+	SandboxImage       *string
+	SandboxDriver      *string
+	AllowNetwork       *bool
+	Font               *string
+	ShowCursor         *bool
+	Ruler              *bool
+	OutputDir          *string
+	RecordingEnabled   *bool
+	RecordingDir       *string
+	RecordingIntMs     *int
 }
 
 // Default returns a Config populated with built-in defaults.
@@ -92,6 +99,8 @@ func Default() Config {
 		},
 		Sandbox: SandboxConfig{
 			Enabled:       false,
+			Containment:   "native",
+			Engine:        "auto",
 			Driver:        "auto",
 			AllowNetwork:  true,
 			WritablePaths: []string{".", "/tmp"},
@@ -143,6 +152,24 @@ func LoadFromPaths(globalConfigPath string, workDir string, overrides *Overrides
 	if overrides != nil {
 		cfg.ApplyOverrides(*overrides)
 	}
+	cfg.Sandbox.Containment = strings.ToLower(strings.TrimSpace(cfg.Sandbox.Containment))
+	if cfg.Sandbox.Containment == "" {
+		cfg.Sandbox.Containment = "native"
+	}
+	switch cfg.Sandbox.Containment {
+	case "native", "full":
+	default:
+		return cfg, fmt.Errorf("sandbox.containment must be \"native\" or \"full\", got %q", cfg.Sandbox.Containment)
+	}
+	cfg.Sandbox.Engine = strings.ToLower(strings.TrimSpace(cfg.Sandbox.Engine))
+	if cfg.Sandbox.Engine == "" {
+		cfg.Sandbox.Engine = "auto"
+	}
+	switch cfg.Sandbox.Engine {
+	case "auto", "podman", "docker":
+	default:
+		return cfg, fmt.Errorf("sandbox.engine must be \"auto\", \"podman\", or \"docker\", got %q", cfg.Sandbox.Engine)
+	}
 	if cfg.Runtime.MaxOutputBytes < 1 || cfg.Runtime.MaxOutputBytes > 1<<40 {
 		return cfg, fmt.Errorf("runtime.max_output_bytes must be between 1 and 1099511627776")
 	}
@@ -166,6 +193,15 @@ func (c *Config) ApplyOverrides(o Overrides) {
 	}
 	if o.SandboxEnabled != nil {
 		c.Sandbox.Enabled = *o.SandboxEnabled
+	}
+	if o.SandboxContainment != nil {
+		c.Sandbox.Containment = *o.SandboxContainment
+	}
+	if o.SandboxEngine != nil {
+		c.Sandbox.Engine = *o.SandboxEngine
+	}
+	if o.SandboxImage != nil {
+		c.Sandbox.Image = *o.SandboxImage
 	}
 	if o.SandboxDriver != nil {
 		c.Sandbox.Driver = *o.SandboxDriver

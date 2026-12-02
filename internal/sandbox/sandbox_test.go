@@ -165,3 +165,28 @@ func TestOSConditionalSandboxExecution(t *testing.T) {
 		t.Fatalf("expected write outside writable_paths to fail, but succeeded (output: %s)", string(out))
 	}
 }
+
+func TestPolicyContainmentValidation(t *testing.T) {
+	// Native is default and valid with sandboxing disabled.
+	p := Policy{}
+	if p.EffectiveContainment() != ContainmentNative {
+		t.Fatalf("expected native default, got %q", p.EffectiveContainment())
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("expected default native policy to be valid, got %v", err)
+	}
+
+	// Full containment with sandboxing disabled must fail.
+	fullDisabled := Policy{Enabled: false, Containment: ContainmentFull}
+	if err := fullDisabled.Validate(); err == nil {
+		t.Fatalf("expected full containment with sandbox disabled to fail validation")
+	}
+
+	// Native mode works even when PATH has no container engine binaries.
+	t.Setenv("PATH", "/usr/bin:/bin")
+	if runtime.GOOS == "darwin" {
+		if drv, err := ServerSupport(Policy{Enabled: true, Containment: ContainmentNative, Driver: "auto"}); err != nil || drv != "seatbelt" {
+			t.Fatalf("expected native darwin seatbelt without container engine, got drv=%q err=%v", drv, err)
+		}
+	}
+}

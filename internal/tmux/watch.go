@@ -332,6 +332,9 @@ func (c *Client) Attach(ctx context.Context, opts AttachOptions) error {
 		}
 		return b.Attach(ctx, opts)
 	}
+	if c.record != nil && c.record.isContained() {
+		return c.attachContained(ctx, opts)
+	}
 	name := strings.TrimSpace(opts.Name)
 	if name == "" {
 		return fmt.Errorf("session name cannot be empty")

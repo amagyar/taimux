@@ -21,6 +21,8 @@ type SessionInfo struct {
 	CreatedAt         time.Time `json:"created_at"`
 	ID                string    `json:"id,omitempty"`
 	Protection        string    `json:"protection"`
+	ExecutionMode     string    `json:"execution_mode,omitempty"`
+	CleanupScope      string    `json:"cleanup_scope,omitempty"`
 	PolicyVersion     int       `json:"policy_version,omitempty"`
 	RecordingRunID    string    `json:"recording_run_id,omitempty"`
 	RecordingDir      string    `json:"recording_dir,omitempty"`
@@ -88,7 +90,7 @@ func (c *Client) startPane(ctx context.Context, opts StartOptions) (*SessionInfo
 		"-e", "HISTFILESIZE=0",
 		"-e", "HISTCONTROL=ignorespace:ignoreboth",
 	}
-	if len(cmdToRun) > 0 && filepath.Base(cmdToRun[0]) == "zsh" {
+	if !(c.record != nil && c.record.isContained()) && len(cmdToRun) > 0 && filepath.Base(cmdToRun[0]) == "zsh" {
 		shimDir := filepath.Join(os.TempDir(), "taimux-zdotdir")
 		if c.record != nil && c.record.Protected {
 			shimDir = filepath.Join(c.record.RunDir, "zdotdir")

@@ -97,15 +97,18 @@ func loadConfig(opts *rootOptions, extra config.Overrides) (config.Config, strin
 
 func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
-		cols          int
-		rows          int
-		cmdStr        string
-		workDir       string
-		sandboxEnable bool
-		sandboxDriver string
-		recordEnable  bool
-		recordDir     string
-		format        string
+		cols               int
+		rows               int
+		cmdStr             string
+		workDir            string
+		sandboxEnable      bool
+		sandboxContainment string
+		sandboxEngine      string
+		sandboxImage       string
+		sandboxDriver      string
+		recordEnable       bool
+		recordDir          string
+		format             string
 	)
 
 	cmd := &cobra.Command{
@@ -123,6 +126,15 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			if cmd.Flags().Changed("sandbox") {
 				overrides.SandboxEnabled = &sandboxEnable
+			}
+			if cmd.Flags().Changed("containment") {
+				overrides.SandboxContainment = &sandboxContainment
+			}
+			if cmd.Flags().Changed("sandbox-engine") {
+				overrides.SandboxEngine = &sandboxEngine
+			}
+			if cmd.Flags().Changed("sandbox-image") {
+				overrides.SandboxImage = &sandboxImage
 			}
 			if cmd.Flags().Changed("sandbox-driver") {
 				overrides.SandboxDriver = &sandboxDriver
@@ -182,7 +194,10 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&cmdStr, "cmd", "", "Shell command to run inside the session")
 	cmd.Flags().StringVarP(&workDir, "workdir", "C", "", "Working directory for the session")
 	cmd.Flags().BoolVar(&sandboxEnable, "sandbox", false, "Enable process sandboxing for the session")
-	cmd.Flags().StringVar(&sandboxDriver, "sandbox-driver", "", "Sandbox driver (auto, seatbelt, bwrap, docker, custom, none)")
+	cmd.Flags().StringVar(&sandboxContainment, "containment", "", "Session containment mode (native, full); native is default, full requires --sandbox")
+	cmd.Flags().StringVar(&sandboxEngine, "sandbox-engine", "", "Container engine for full containment (auto, podman, docker)")
+	cmd.Flags().StringVar(&sandboxImage, "sandbox-image", "", "Linux OCI image for full containment")
+	cmd.Flags().StringVar(&sandboxDriver, "sandbox-driver", "", "Native sandbox driver (auto, seatbelt, bwrap, docker, custom, none)")
 	cmd.Flags().BoolVar(&recordEnable, "record", false, "Enable opt-in flight recording (events.jsonl + differential PNG frames)")
 	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
@@ -222,10 +237,18 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tPROTECTION\tCOMMAND\tCREATED")
+			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tMODE\tPROTECTION\tCLEANUP\tCOMMAND\tCREATED")
 			for _, s := range sessions {
-				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%s\t%s\n",
-					s.Name, s.Cols, s.Rows, s.Protection, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
+				mode := s.ExecutionMode
+				if mode == "" {
+					mode = "native"
+				}
+				scope := s.CleanupScope
+				if scope == "" {
+					scope = "process_tree"
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%s\t%s\t%s\t%s\n",
+					s.Name, s.Cols, s.Rows, mode, s.Protection, scope, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
 			}
 			return tw.Flush()
 		},
@@ -1017,16 +1040,23 @@ func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format str
 
 // DoctorReport holds diagnostic results for `taimux doctor`.
 type DoctorReport struct {
-	TmuxBinary       string             `json:"tmux_binary"`
-	TmuxVersion      string             `json:"tmux_version"`
-	Socket           string             `json:"socket"`
-	SandboxDriver    string             `json:"sandbox_driver"`
-	SandboxAvailable bool               `json:"sandbox_available"`
-	DiscoveredFonts  []string           `json:"discovered_fonts"`
-	EmbeddedFallback bool               `json:"embedded_fallback"`
-	SandboxSupported bool               `json:"sandbox_supported"`
-	SandboxReason    string             `json:"sandbox_reason,omitempty"`
-	Sessions         []tmux.SessionInfo `json:"sessions"`
+	TmuxBinary                  string             `json:"tmux_binary"`
+	TmuxVersion                 string             `json:"tmux_version"`
+	Socket                      string             `json:"socket"`
+	ContainmentMode             string             `json:"containment_mode"`
+	SandboxDriver               string             `json:"sandbox_driver"`
+	SandboxAvailable            bool               `json:"sandbox_available"`
+	NativeCleanupScope          string             `json:"native_cleanup_scope"`
+	FullContainmentEngine       string             `json:"full_containment_engine"`
+	FullContainmentSupported    bool               `json:"full_containment_supported"`
+	FullContainmentReason       string             `json:"full_containment_reason,omitempty"`
+	FullContainmentCleanupScope string             `json:"full_containment_cleanup_scope"`
+	DiscoveredFonts             []string           `json:"discovered_fonts"`
+	EmbeddedFallback            bool               `json:"embedded_fallback"`
+	SandboxSupported            bool                  `json:"sandbox_supported"`
+	SandboxReason               string                `json:"sandbox_reason,omitempty"`
+	Sessions                    []tmux.SessionInfo    `json:"sessions"`
+	ReconcileIssues             []tmux.ReconcileIssue `json:"reconcile_issues,omitempty"`
 }
 
 func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
@@ -1060,7 +1090,10 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			policy := sandbox.PolicyFromConfig(cfg.Sandbox, "")
-			_, supportErr := sandbox.ServerSupport(policy)
+			nativePolicy := policy
+			nativePolicy.Containment = sandbox.ContainmentNative
+			_, supportErr := sandbox.ServerSupport(nativePolicy)
+			fullEngine, fullErr := sandbox.FullContainmentSupport(policy)
 			client, err := tmux.NewClient(bin, cfg.Tmux.Socket)
 			if err != nil {
 				return err
@@ -1069,21 +1102,35 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("inspect namespace registry: %w", err)
 			}
+			reconcileIssues, _ := client.Reconcile(cmd.Context(), false)
 			fonts := render.DiscoverLocalNerdFonts()
+			nativeScope := sandbox.NativeCleanupScope(resolvedDrvName, true)
+			if !cfg.Sandbox.Enabled {
+				nativeScope = sandbox.NativeCleanupScope(resolvedDrvName, false)
+			}
 			report := DoctorReport{
-				TmuxBinary:       bin,
-				TmuxVersion:      ver,
-				Socket:           cfg.Tmux.Socket,
-				SandboxDriver:    resolvedDrvName,
-				SandboxAvailable: drvAvail,
-				DiscoveredFonts:  fonts,
-				EmbeddedFallback: true,
-				SandboxSupported: supportErr == nil,
-				Sessions:         sessions,
+				TmuxBinary:                  bin,
+				TmuxVersion:                 ver,
+				Socket:                      cfg.Tmux.Socket,
+				ContainmentMode:             policy.EffectiveContainment(),
+				SandboxDriver:               resolvedDrvName,
+				SandboxAvailable:            drvAvail,
+				NativeCleanupScope:          nativeScope,
+				FullContainmentEngine:       fullEngine,
+				FullContainmentSupported:    fullErr == nil,
+				FullContainmentCleanupScope: tmux.CleanupScopeContainer,
+				DiscoveredFonts:             fonts,
+				EmbeddedFallback:            true,
+				SandboxSupported:            supportErr == nil,
+				Sessions:                    sessions,
+				ReconcileIssues:             reconcileIssues,
 			}
 
 			if supportErr != nil {
 				report.SandboxReason = supportErr.Error()
+			}
+			if fullErr != nil {
+				report.FullContainmentReason = fullErr.Error()
 			}
 			if strings.EqualFold(format, "json") {
 				enc := json.NewEncoder(cmd.OutOrStdout())
@@ -1094,12 +1141,17 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "tmux binary:       %s (%s)\n", report.TmuxBinary, report.TmuxVersion)
 			_, _ = fmt.Fprintf(out, "tmux socket:       %s\n", report.Socket)
-			_, _ = fmt.Fprintf(out, "sandbox driver:    %s (available: %v)\n", report.SandboxDriver, report.SandboxAvailable)
-			_, _ = fmt.Fprintf(out, "protected server: supported: %v %s\n", report.SandboxSupported, report.SandboxReason)
+			_, _ = fmt.Fprintf(out, "containment mode:  %s\n", report.ContainmentMode)
+			_, _ = fmt.Fprintf(out, "sandbox driver:    %s (available: %v, cleanup_scope: %s)\n", report.SandboxDriver, report.SandboxAvailable, report.NativeCleanupScope)
+			_, _ = fmt.Fprintf(out, "protected server:  supported: %v %s\n", report.SandboxSupported, report.SandboxReason)
+			_, _ = fmt.Fprintf(out, "full containment:  engine: %s, supported: %v, cleanup_scope: %s %s\n", report.FullContainmentEngine, report.FullContainmentSupported, report.FullContainmentCleanupScope, report.FullContainmentReason)
 			for _, session := range report.Sessions {
 				if session.Protection == "legacy_unverified" {
 					_, _ = fmt.Fprintf(out, "legacy session: %s (protection unverified; restart to obtain current policy)\n", session.Name)
 				}
+			}
+			for _, issue := range report.ReconcileIssues {
+				_, _ = fmt.Fprintf(out, "reconcile [%s] %s: %s (recovery: %s)\n", issue.State, issue.Session, issue.Detail, issue.Recovery)
 			}
 			_, _ = fmt.Fprintf(out, "local nerd fonts:  %d discovered\n", len(report.DiscoveredFonts))
 			_, _ = fmt.Fprintf(out, "embedded fallback: enabled (procedural primitives + embedded symbol fallback)\n")
