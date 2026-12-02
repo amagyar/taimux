@@ -117,16 +117,48 @@ func ResolveTheme(name string) Theme {
 	}
 }
 
-// Cell represents a single styled character cell in a terminal viewport.
+// Cell represents a single styled terminal cell in a viewport grid.
+// A leading cell stores its full Grapheme cluster and occupied Width (1 or 2).
+// Wide characters place a Continuation cell (Width=0, Continuation=true) in the
+// trailing column(s) so cell indices always match tmux terminal columns.
 type Cell struct {
-	Rune      rune
-	FG        color.RGBA
-	BG        color.RGBA
-	Bold      bool
-	Dim       bool
-	Italic    bool
-	Underline bool
-	Inverse   bool
+	Rune         rune
+	Grapheme     string
+	Width        int
+	Continuation bool
+	CroppedLead  *Cell
+	FG           color.RGBA
+	BG           color.RGBA
+	Bold         bool
+	Dim          bool
+	Italic       bool
+	Underline    bool
+	Inverse      bool
+}
+
+// Text returns the cell's grapheme string, or "" for continuation cells.
+func (c Cell) Text() string {
+	if c.Continuation {
+		return ""
+	}
+	if c.Grapheme != "" {
+		return c.Grapheme
+	}
+	if c.Rune == 0 {
+		return ""
+	}
+	return string(c.Rune)
+}
+
+// CellWidth returns the terminal column width occupied by this cell (0 for continuation cells).
+func (c Cell) CellWidth() int {
+	if c.Continuation {
+		return 0
+	}
+	if c.Width > 0 {
+		return c.Width
+	}
+	return 1
 }
 
 // EffectiveColors returns the foreground and background colors after applying Inverse and Dim attributes.
@@ -172,9 +204,11 @@ func NewCellGrid(cols, rows int, theme Theme) *CellGrid {
 		row := make([]Cell, cols)
 		for c := 0; c < cols; c++ {
 			row[c] = Cell{
-				Rune: ' ',
-				FG:   theme.DefaultFG,
-				BG:   theme.DefaultBG,
+				Rune:     ' ',
+				Grapheme: " ",
+				Width:    1,
+				FG:       theme.DefaultFG,
+				BG:       theme.DefaultBG,
 			}
 		}
 		cells[r] = row
@@ -188,17 +222,21 @@ func NewCellGrid(cols, rows int, theme Theme) *CellGrid {
 	}
 }
 
-// ParseANSI parses `tmux capture-pane -e -p` ANSI output into a 2D CellGrid.
+// ParseANSI parses `tmux capture-pane -e -p` ANSI output into a 2D CellGrid
+// using the pinned grapheme segmentation and terminal cell-width policy.
 func ParseANSI(input string, cols, rows int, theme Theme) *CellGrid {
 	grid := NewCellGrid(cols, rows, theme)
 	curStyle := Cell{
-		Rune: ' ',
-		FG:   theme.DefaultFG,
-		BG:   theme.DefaultBG,
+		Rune:     ' ',
+		Grapheme: " ",
+		Width:    1,
+		FG:       theme.DefaultFG,
+		BG:       theme.DefaultBG,
 	}
 
 	row := 0
 	col := 0
+	lastLeadCol := -1
 	i := 0
 	n := len(input)
 
@@ -206,12 +244,14 @@ func ParseANSI(input string, cols, rows int, theme Theme) *CellGrid {
 		b := input[i]
 		if b == '\r' {
 			col = 0
+			lastLeadCol = -1
 			i++
 			continue
 		}
 		if b == '\n' {
 			row++
 			col = 0
+			lastLeadCol = -1
 			i++
 			continue
 		}
@@ -220,7 +260,11 @@ func ParseANSI(input string, cols, rows int, theme Theme) *CellGrid {
 			for col < nextStop && col < grid.Cols {
 				cell := curStyle
 				cell.Rune = ' '
+				cell.Grapheme = " "
+				cell.Width = 1
+				cell.Continuation = false
 				grid.Cells[row][col] = cell
+				lastLeadCol = col
 				col++
 			}
 			i++
@@ -251,12 +295,17 @@ func ParseANSI(input string, cols, rows int, theme Theme) *CellGrid {
 						if col >= grid.Cols {
 							col = grid.Cols - 1
 						}
+						lastLeadCol = -1
 					case 'K': // Erase in line
 						for c := col; c < grid.Cols; c++ {
 							cell := curStyle
 							cell.Rune = ' '
+							cell.Grapheme = " "
+							cell.Width = 1
+							cell.Continuation = false
 							grid.Cells[row][c] = cell
 						}
+						lastLeadCol = -1
 					}
 					i = j + 1
 					continue
@@ -280,20 +329,150 @@ func ParseANSI(input string, cols, rows int, theme Theme) *CellGrid {
 			}
 		}
 
-		r, width := utf8.DecodeRuneInString(input[i:])
-		i += width
-		if r < 0x20 {
+		// Segment up to the next control/escape byte so SGR transitions stay outside grapheme text.
+		segEnd := i
+		for segEnd < n {
+			c := input[segEnd]
+			if c == 0x1b || c == '\r' || c == '\n' || c == '\t' {
+				break
+			}
+			segEnd++
+		}
+		if segEnd == i {
+			i++
 			continue
 		}
-		if col < grid.Cols && row < grid.Rows {
+		seg := input[i:segEnd]
+		i = segEnd
+
+		for len(seg) > 0 && row < grid.Rows {
+			r0, r0Size := utf8.DecodeRuneInString(seg)
+			if r0 < 0x20 || r0 == 0x7f {
+				seg = seg[r0Size:]
+				continue
+			}
+			// If a combining mark, variation selector, or ZWJ arrives immediately after an
+			// escape sequence, attach it to the previous leading cell on this row without
+			// advancing the column.
+			if IsAttachingRune(r0) && lastLeadCol >= 0 && lastLeadCol < grid.Cols {
+				prev := &grid.Cells[row][lastLeadCol]
+				if r0 == 0x200D {
+					// Attach ZWJ plus any immediately following rune/extensions.
+					cluster, _, _ := NextGrapheme(prev.Grapheme + seg)
+					extraLen := len(cluster) - len(prev.Grapheme)
+					if extraLen > 0 && extraLen <= len(seg) {
+						prev.Grapheme = cluster
+						seg = seg[extraLen:]
+					} else {
+						prev.Grapheme += seg[:r0Size]
+						seg = seg[r0Size:]
+					}
+				} else {
+					prev.Grapheme += seg[:r0Size]
+					seg = seg[r0Size:]
+				}
+				newW := GraphemeWidth(prev.Grapheme)
+				if newW == 2 && prev.Width == 1 && lastLeadCol+1 < grid.Cols {
+					prev.Width = 2
+					cont := *prev
+					cont.Rune = 0
+					cont.Grapheme = ""
+					cont.Width = 0
+					cont.Continuation = true
+					grid.Cells[row][lastLeadCol+1] = cont
+					if col == lastLeadCol+1 {
+						col = lastLeadCol + 2
+					}
+				}
+				continue
+			}
+
+			cluster, cellW, byteLen := NextGrapheme(seg)
+			seg = seg[byteLen:]
+			if cellW == 0 {
+				// Standalone zero-width rune with no preceding cell: ignore without advancing.
+				continue
+			}
+			if col >= grid.Cols {
+				continue
+			}
+			if cellW == 2 {
+				if col+1 >= grid.Cols {
+					// Wide grapheme cannot fit in the final single column; stop advancing this row.
+					col = grid.Cols
+					continue
+				}
+				lead := curStyle
+				lead.Rune = r0
+				lead.Grapheme = cluster
+				lead.Width = 2
+				lead.Continuation = false
+				grid.Cells[row][col] = lead
+
+				cont := curStyle
+				cont.Rune = 0
+				cont.Grapheme = ""
+				cont.Width = 0
+				cont.Continuation = true
+				grid.Cells[row][col+1] = cont
+
+				lastLeadCol = col
+				col += 2
+				continue
+			}
+
 			cell := curStyle
-			cell.Rune = r
+			cell.Rune = r0
+			cell.Grapheme = cluster
+			cell.Width = 1
+			cell.Continuation = false
 			grid.Cells[row][col] = cell
+			lastLeadCol = col
 			col++
 		}
 	}
 
 	return grid
+}
+
+// StripANSI removes ANSI CSI and OSC escape sequences from input, preserving plain text.
+func StripANSI(input string) string {
+	var sb strings.Builder
+	sb.Grow(len(input))
+	n := len(input)
+	for i := 0; i < n; {
+		if input[i] == 0x1b && i+1 < n {
+			next := input[i+1]
+			if next == '[' {
+				j := i + 2
+				for j < n && (input[j] < 0x40 || input[j] > 0x7E) {
+					j++
+				}
+				if j < n {
+					i = j + 1
+					continue
+				}
+			} else if next == ']' {
+				j := i + 2
+				for j < n {
+					if input[j] == 0x07 {
+						j++
+						break
+					}
+					if input[j] == 0x1b && j+1 < n && input[j+1] == '\\' {
+						j += 2
+						break
+					}
+					j++
+				}
+				i = j
+				continue
+			}
+		}
+		sb.WriteByte(input[i])
+		i++
+	}
+	return sb.String()
 }
 
 func applySGR(style *Cell, paramStr string, theme Theme) {
@@ -474,21 +653,26 @@ func ExtractStyleSpans(input string, cols, rows int, theme Theme) []StyleSpan {
 				continue
 			}
 			startCol := c
-			var sb strings.Builder
 			for c < grid.Cols && sameStyle(rowCells[c], cell) {
-				sb.WriteRune(rowCells[c].Rune)
 				c++
 			}
 			endCol := c - 1
-			text := sb.String()
 			if cell.BG == theme.DefaultBG && !cell.Inverse {
-				trimmed := strings.TrimRight(text, " ")
-				if trimmed == "" {
+				for endCol >= startCol && !rowCells[endCol].Continuation && rowCells[endCol].Text() == " " {
+					endCol--
+				}
+				if endCol < startCol {
 					continue
 				}
-				endCol = startCol + utf8.RuneCountInString(trimmed) - 1
-				text = trimmed
 			}
+			var sb strings.Builder
+			for k := startCol; k <= endCol; k++ {
+				if rowCells[k].Continuation {
+					continue
+				}
+				sb.WriteString(rowCells[k].Text())
+			}
+			text := sb.String()
 			span := StyleSpan{
 				Row:       r,
 				StartCol:  startCol,

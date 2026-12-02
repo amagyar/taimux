@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomono"
@@ -28,9 +29,10 @@ const (
 )
 
 type glyphCacheKey struct {
-	r      rune
-	bold   bool
-	italic bool
+	grapheme string
+	width    int
+	bold     bool
+	italic   bool
 }
 
 type cachedGlyph struct {
@@ -114,61 +116,127 @@ func (p *FontPipeline) LocalFontSource() string {
 
 // ResolveGlyph returns the cached alpha mask and the stage that resolved rune r.
 func (p *FontPipeline) ResolveGlyph(r rune, bold bool) (*image.Alpha, GlyphStage) {
-	return p.ResolveStyledGlyph(r, bold, false)
+	return p.ResolveGraphemeGlyph(string(r), 1, bold, false)
 }
 
 // ResolveStyledGlyph returns the cached alpha mask (including bold and italic styling)
 // and the stage that resolved rune r.
 func (p *FontPipeline) ResolveStyledGlyph(r rune, bold, italic bool) (*image.Alpha, GlyphStage) {
+	return p.ResolveGraphemeGlyph(string(r), 1, bold, italic)
+}
+
+// ResolveGraphemeGlyph returns the cached alpha mask for a terminal grapheme cluster
+// sized to cellWidth * CellWidth pixels, compositing combining marks over the base glyph.
+func (p *FontPipeline) ResolveGraphemeGlyph(grapheme string, cellWidth int, bold, italic bool) (*image.Alpha, GlyphStage) {
+	if cellWidth < 1 {
+		cellWidth = 1
+	}
+	if cellWidth > 2 {
+		cellWidth = 2
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	key := glyphCacheKey{r: r, bold: bold, italic: italic}
+	key := glyphCacheKey{grapheme: grapheme, width: cellWidth, bold: bold, italic: italic}
 	if hit, ok := p.cache[key]; ok {
 		return hit.mask, hit.stage
 	}
 
-	mask, stage := p.rasterizeUncached(r, bold, italic)
+	mask, stage := p.rasterizeGraphemeUncached(grapheme, cellWidth, bold, italic)
 	p.cache[key] = cachedGlyph{mask: mask, stage: stage}
 	return mask, stage
 }
 
-func (p *FontPipeline) rasterizeUncached(r rune, bold, italic bool) (*image.Alpha, GlyphStage) {
-	// Stage 1: Procedural cell primitives
-	if IsProceduralPrimitive(r) {
-		return RenderProceduralPrimitive(r, p.CellWidth, p.CellHeight), StageProcedural
+func (p *FontPipeline) rasterizeGraphemeUncached(grapheme string, cellWidth int, bold, italic bool) (*image.Alpha, GlyphStage) {
+	r0, size := utf8.DecodeRuneInString(grapheme)
+	if r0 == utf8.RuneError && size == 0 {
+		return image.NewAlpha(image.Rect(0, 0, p.CellWidth*cellWidth, p.CellHeight)), StageEmbedded
+	}
+	// Stage 1: Procedural cell primitives (single-cell only)
+	if cellWidth == 1 && size == len(grapheme) && IsProceduralPrimitive(r0) {
+		return RenderProceduralPrimitive(r0, p.CellWidth, p.CellHeight), StageProcedural
 	}
 
+	maskW := p.CellWidth * cellWidth
+	baseMask, stage := p.rasterizeSingleRune(r0, maskW, bold, italic)
+	if size == len(grapheme) {
+		return baseMask, stage
+	}
+
+	// Composite combining marks onto the base mask at the same cell origin.
+	rest := grapheme[size:]
+	for len(rest) > 0 {
+		r, sz := utf8.DecodeRuneInString(rest)
+		rest = rest[sz:]
+		if r == 0x200D || r == 0xFE0E || r == 0xFE0F || (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF) || (r >= 0xE0020 && r <= 0xE007F) {
+			continue
+		}
+		if overlay := p.rasterizeOverlayRune(r, maskW, bold, italic); overlay != nil {
+			compositeAlphaMask(baseMask, overlay)
+		}
+	}
+	return baseMask, stage
+}
+
+func (p *FontPipeline) rasterizeSingleRune(r rune, maskW int, bold, italic bool) (*image.Alpha, GlyphStage) {
 	// Stage 2: Local Nerd Font / configured terminal font
 	if p.localFont != nil && p.localFont.hasGlyph(r) {
-		return p.rasterizeFromFacePair(p.localFont, r, bold, italic), StageLocalFont
+		return p.rasterizeFromFacePair(p.localFont, r, maskW, bold, italic), StageLocalFont
 	}
 
 	// Stage 3a: Embedded monospace font (Go Mono)
 	if p.embeddedFont != nil && p.embeddedFont.hasGlyph(r) {
-		return p.rasterizeFromFacePair(p.embeddedFont, r, bold, italic), StageEmbedded
+		return p.rasterizeFromFacePair(p.embeddedFont, r, maskW, bold, italic), StageEmbedded
 	}
 
 	// Stage 3b: Embedded Nerd Font Symbols fallback (PUA & icon ranges)
 	if isNerdSymbolRune(r) {
-		return renderEmbeddedNerdSymbol(r, p.CellWidth, p.CellHeight), StageEmbedded
+		return renderEmbeddedNerdSymbol(r, maskW, p.CellHeight), StageEmbedded
 	}
 
 	// Stage 4: OS system fallback font
 	if p.osFont != nil && p.osFont.hasGlyph(r) {
-		return p.rasterizeFromFacePair(p.osFont, r, bold, italic), StageOSFallback
+		return p.rasterizeFromFacePair(p.osFont, r, maskW, bold, italic), StageOSFallback
 	}
 
 	// Final fallback: draw via embedded symbol emblem so no glyph is ever blank
-	return renderEmbeddedNerdSymbol(r, p.CellWidth, p.CellHeight), StageEmbedded
+	return renderEmbeddedNerdSymbol(r, maskW, p.CellHeight), StageEmbedded
 }
 
-func (p *FontPipeline) rasterizeFromFacePair(fp *facePair, r rune, bold, italic bool) *image.Alpha {
+func (p *FontPipeline) rasterizeOverlayRune(r rune, maskW int, bold, italic bool) *image.Alpha {
+	for _, fp := range []*facePair{p.localFont, p.embeddedFont, p.osFont} {
+		if fp != nil && fp.hasGlyph(r) {
+			return p.rasterizeFromFacePair(fp, r, maskW, bold, italic)
+		}
+	}
+	return nil
+}
+
+func compositeAlphaMask(dst, src *image.Alpha) {
+	if dst == nil || src == nil {
+		return
+	}
+	db := dst.Bounds()
+	sb := src.Bounds()
+	w := min(db.Dx(), sb.Dx())
+	h := min(db.Dy(), sb.Dy())
+	for y := 0; y < h; y++ {
+		dRow := y * dst.Stride
+		sRow := y * src.Stride
+		for x := 0; x < w; x++ {
+			if s := src.Pix[sRow+x]; s > dst.Pix[dRow+x] {
+				dst.Pix[dRow+x] = s
+			}
+		}
+	}
+}
+
+func (p *FontPipeline) rasterizeFromFacePair(fp *facePair, r rune, maskW int, bold, italic bool) *image.Alpha {
 	face := fp.faceReg
 	if bold && fp.faceBold != nil {
 		face = fp.faceBold
 	}
-	mask := image.NewAlpha(image.Rect(0, 0, p.CellWidth, p.CellHeight))
+	mask := image.NewAlpha(image.Rect(0, 0, maskW, p.CellHeight))
 	d := &font.Drawer{
 		Dst:  mask,
 		Src:  image.NewUniform(color.Alpha{A: 0xFF}),

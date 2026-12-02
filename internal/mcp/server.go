@@ -291,6 +291,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			TimeoutMs  int      `json:"timeout_ms"`
 			Scrollback int      `json:"scrollback"`
 			Styles     bool     `json:"styles"`
+			MaxBytes   int      `json:"max_bytes"`
 			Screenshot bool     `json:"screenshot"`
 			Ruler      bool     `json:"ruler"`
 			Region     string   `json:"region"`
@@ -315,6 +316,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Timeout:    timeout,
 			Scrollback: args.Scrollback,
 			Styles:     args.Styles,
+			MaxBytes:   args.MaxBytes,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
@@ -339,6 +341,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			TimeoutMs       int     `json:"timeout_ms"`
 			Scrollback      int     `json:"scrollback"`
 			Styles          bool    `json:"styles"`
+			MaxBytes        int     `json:"max_bytes"`
 			Screenshot      bool    `json:"screenshot"`
 			Ruler           bool    `json:"ruler"`
 			Region          string  `json:"region"`
@@ -368,6 +371,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Timeout:         timeout,
 			Scrollback:      args.Scrollback,
 			Styles:          args.Styles,
+			MaxBytes:        args.MaxBytes,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
@@ -384,6 +388,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			TimeoutMs  int     `json:"timeout_ms"`
 			Scrollback int     `json:"scrollback"`
 			Styles     bool    `json:"styles"`
+			MaxBytes   int     `json:"max_bytes"`
 			Screenshot bool    `json:"screenshot"`
 			Ruler      bool    `json:"ruler"`
 			Region     string  `json:"region"`
@@ -405,6 +410,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Timeout:    timeout,
 			Scrollback: args.Scrollback,
 			Styles:     args.Styles,
+			MaxBytes:   args.MaxBytes,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
@@ -420,6 +426,8 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			TimeoutMs  int     `json:"timeout_ms"`
 			Scrollback int     `json:"scrollback"`
 			Styles     bool    `json:"styles"`
+			MaxBytes   int     `json:"max_bytes"`
+			Cursor     string  `json:"cursor"`
 			Screenshot bool    `json:"screenshot"`
 			Ruler      bool    `json:"ruler"`
 			Region     string  `json:"region"`
@@ -441,6 +449,8 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Timeout:     timeout,
 			Scrollback:  args.Scrollback,
 			Styles:      args.Styles,
+			MaxBytes:    args.MaxBytes,
+			Cursor:      args.Cursor,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
@@ -709,8 +719,27 @@ func ToolDefinitions() []ToolDefinition {
 			}
 		}
 		if value, ok := props["scale"].(map[string]any); ok {
-			value["exclusiveMinimum"] = 0
-			value["maximum"] = 16
+			value["minimum"] = render.MinScale
+			value["maximum"] = render.MaxScale
+		}
+		if value, ok := props["scrollback"].(map[string]any); ok {
+			value["minimum"] = 0
+			value["maximum"] = render.MaxScrollback
+		}
+		if d.Name == "taimux_send" || d.Name == "taimux_mouse" || d.Name == "taimux_wait" || d.Name == "taimux_capture" {
+			props["max_bytes"] = map[string]any{
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     app.MaxCaptureMaxBytes,
+				"default":     app.DefaultCaptureMaxBytes,
+				"description": "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, maximum 1048576)",
+			}
+		}
+		if d.Name == "taimux_capture" {
+			props["cursor"] = map[string]any{
+				"type":        "string",
+				"description": "Opaque continuation cursor from a truncated capture response (cannot combine with new selectors)",
+			}
 		}
 		if d.Name == "taimux_send" || d.Name == "taimux_mouse" {
 			props["job_id"] = map[string]any{"type": "string", "description": "Explicit owning job identity; required for input to a running job"}

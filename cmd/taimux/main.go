@@ -388,6 +388,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 		timeout    time.Duration
 		scrollback int
 		styles     bool
+		maxBytes   int
 		screenshot string
 		ruler      bool
 		region     string
@@ -447,6 +448,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				Timeout:    timeout,
 				Scrollback: scrollback,
 				Styles:     styles,
+				MaxBytes:   maxBytes,
 			})
 			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
@@ -473,12 +475,13 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-send state")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
-	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
+	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
 	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
-	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (e.g. 2.0)")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (0.25..4)")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -495,6 +498,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 		timeout    time.Duration
 		scrollback int
 		styles     bool
+		maxBytes   int
 		screenshot string
 		ruler      bool
 		region     string
@@ -573,6 +577,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				Timeout:    timeout,
 				Scrollback: scrollback,
 				Styles:     styles,
+				MaxBytes:   maxBytes,
 			})
 			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
@@ -600,12 +605,13 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-click state")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
-	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
+	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
 	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
-	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (0.25..4)")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -620,6 +626,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 		timeout    time.Duration
 		scrollback int
 		styles     bool
+		maxBytes   int
 		screenshot string
 		ruler      bool
 		region     string
@@ -675,6 +682,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 				Timeout:         timeout,
 				Scrollback:      scrollback,
 				Styles:          styles,
+				MaxBytes:        maxBytes,
 			})
 			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
@@ -700,12 +708,13 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-scroll state")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
-	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
+	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
 	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
-	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (0.25..4)")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -719,6 +728,7 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 		timeout    time.Duration
 		scrollback int
 		styles     bool
+		maxBytes   int
 		screenshot string
 		ruler      bool
 		region     string
@@ -760,6 +770,7 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 				Timeout:    timeout,
 				Scrollback: scrollback,
 				Styles:     styles,
+				MaxBytes:   maxBytes,
 			})
 			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
@@ -784,12 +795,13 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
-	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
+	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
 	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
-	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (0.25..4)")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -802,6 +814,8 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 		timeout    time.Duration
 		scrollback int
 		styles     bool
+		maxBytes   int
+		cursor     string
 		screenshot string
 		ruler      bool
 		region     string
@@ -829,6 +843,14 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			if cursor != "" {
+				hasShot := screenshot != "" || cmd.Flags().Changed("region") || cmd.Flags().Changed("scale") || cmd.Flags().Changed("ruler")
+				if err := app.ValidateContinuation(cursor, scrollback, waitFor, waitForNew, settle, styles, hasShot); err != nil {
+					outputApplicationError(cmd, format, err)
+					return err
+				}
+			}
+
 			if err := validateCLIScreenshot(cmd, client, cfg, session, screenshot, region, scale, ruler); err != nil {
 				outputApplicationError(cmd, format, err)
 				return err
@@ -843,6 +865,8 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				Timeout:     timeout,
 				Scrollback:  scrollback,
 				Styles:      styles,
+				MaxBytes:    maxBytes,
+				Cursor:      cursor,
 			})
 			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
@@ -866,12 +890,14 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
-	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport")
+	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
+	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
 	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
-	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (e.g. 2.0)")
+	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (0.25..4)")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Opaque continuation cursor from a truncated capture response")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -931,7 +957,7 @@ func validateCLIScreenshot(cmd *cobra.Command, client *tmux.Client, cfg config.C
 		return nil
 	}
 	if cmd.Flags().Changed("scale") && scale == 0 {
-		return &app.Error{Code: "invalid_argument", Message: "scale: must be greater than 0"}
+		return &app.Error{Code: "invalid_argument", Message: "scale: must be between 0.25 and 4"}
 	}
 	info, err := app.New(client).Session(cmd.Context(), session)
 	if err != nil {
@@ -975,6 +1001,16 @@ func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format str
 		} else {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[screenshot: %s]\n", res.ScreenshotPath)
 		}
+	}
+	if res.Truncated || res.HasMore {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[taimux: truncated snapshot=%s has_more=%v", res.SnapshotID, res.HasMore)
+		if res.NextCursor != "" {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), " next_cursor=%s", res.NextCursor)
+		}
+		if res.OmittedRows > 0 || res.OmittedBytes > 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), " omitted_rows=%d omitted_bytes=%d", res.OmittedRows, res.OmittedBytes)
+		}
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "]")
 	}
 	return nil
 }

@@ -25,6 +25,7 @@ type SendOptions struct {
 	Timeout    time.Duration
 	Scrollback int
 	Styles     bool
+	MaxBytes   int
 }
 
 // WaitOptions configures an intentional pause or synchronization on a session.
@@ -37,6 +38,7 @@ type WaitOptions struct {
 	Timeout    time.Duration
 	Scrollback int
 	Styles     bool
+	MaxBytes   int
 }
 
 // CaptureOptions configures viewport state inspection and optional pre-capture waiting.
@@ -50,6 +52,8 @@ type CaptureOptions struct {
 	Timeout      time.Duration
 	Scrollback   int
 	Styles       bool
+	MaxBytes     int
+	Cursor       string
 }
 
 // CaptureResult represents the structured state of a session's active pane.
@@ -68,6 +72,17 @@ type CaptureResult struct {
 	ScreenshotWidth   int                `json:"screenshot_width,omitempty"`
 	ScreenshotHeight  int                `json:"screenshot_height,omitempty"`
 	RecordingError    string             `json:"recording_error,omitempty"`
+
+	// Viewport/history & bounded pagination metadata:
+	ViewportStartRow int    `json:"viewport_start_row,omitempty"`
+	SnapshotID       string `json:"snapshot_id,omitempty"`
+	HasMore          bool   `json:"has_more,omitempty"`
+	NextCursor       string `json:"next_cursor,omitempty"`
+	TextStartRow     int    `json:"text_start_row,omitempty"`
+	TextStartCol     int    `json:"text_start_col,omitempty"`
+	OmittedRows      int    `json:"omitted_rows,omitempty"`
+	OmittedBytes     int64  `json:"omitted_bytes,omitempty"`
+	Truncated        bool   `json:"truncated,omitempty"`
 }
 
 // ErrWaitTimeout is returned when --settle or --wait-for exceeds --timeout.
@@ -312,70 +327,152 @@ func hasNewRegexMatch(re *regexp.Regexp, baselineText string, baselineCount int,
 	return currentText[:lastMatchEnd] != baselineText[:baseLastEnd]
 }
 
-func (c *Client) captureSnapshot(ctx context.Context, session string, includeANSI bool, scrollback int, includeStyles bool) (*CaptureResult, error) {
-	targetPane := "=" + session + ":"
+type paneMetadata struct {
+	paneID        string
+	cols          int
+	rows          int
+	cursorX       int
+	cursorY       int
+	cursorVisible bool
+	fgCmd         string
+	historySize   int
+}
+
+func (c *Client) queryPaneMetadata(ctx context.Context, target string) (paneMetadata, error) {
 	sep := metadataSeparator()
-	metaFormat := strings.Join([]string{"#{window_width}", "#{window_height}", "#{cursor_x}", "#{cursor_y}", "#{cursor_flag}", "#{pane_current_command}"}, sep)
-	metaOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", targetPane, metaFormat)
+	metaFormat := strings.Join([]string{
+		"#{pane_id}",
+		"#{pane_width}",
+		"#{pane_height}",
+		"#{cursor_x}",
+		"#{cursor_y}",
+		"#{cursor_flag}",
+		"#{pane_current_command}",
+		"#{history_size}",
+	}, sep)
+	metaOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", target, metaFormat)
 	if err != nil {
-		return nil, fmt.Errorf("tmux display-message failed: %w (%s)", err, strings.TrimSpace(stderr))
+		return paneMetadata{}, fmt.Errorf("tmux display-message failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
-
 	parts := strings.Split(strings.TrimSpace(metaOut), sep)
-	var (
-		cols, rows       int
-		cursorX, cursorY int
-		cursorVisible    = true
-		fgCmd            string
-	)
-	if len(parts) >= 6 {
-		cols, _ = strconv.Atoi(parts[0])
-		rows, _ = strconv.Atoi(parts[1])
-		cursorX, _ = strconv.Atoi(parts[2])
-		cursorY, _ = strconv.Atoi(parts[3])
-		cursorVisible = parts[4] != "0"
-		fgCmd = parts[5]
+	if len(parts) < 8 {
+		return paneMetadata{}, fmt.Errorf("unexpected tmux pane metadata: %q", strings.TrimSpace(metaOut))
 	}
-
-	plainArgs := []string{"capture-pane", "-p", "-t", targetPane}
-	if scrollback > 0 {
-		plainArgs = append(plainArgs, "-S", fmt.Sprintf("-%d", scrollback))
-	}
-	plainOut, stderr, err := c.run(ctx, false, plainArgs...)
-	if err != nil {
-		return nil, fmt.Errorf("tmux capture-pane failed: %w (%s)", err, strings.TrimSpace(stderr))
-	}
-	text := strings.TrimRight(plainOut, "\n")
-
-	var ansiOut string
-	var styleSpans []render.StyleSpan
-	if includeANSI || includeStyles {
-		ansiArgs := []string{"capture-pane", "-e", "-p", "-t", targetPane}
-		if scrollback > 0 {
-			ansiArgs = append(ansiArgs, "-S", fmt.Sprintf("-%d", scrollback))
-		}
-		rawANSI, stderr, err := c.run(ctx, false, ansiArgs...)
-		if err != nil {
-			return nil, fmt.Errorf("tmux capture-pane -e failed: %w (%s)", err, strings.TrimSpace(stderr))
-		}
-		ansiOut = strings.TrimRight(rawANSI, "\n")
-		if includeStyles {
-			styleSpans = render.ExtractStyleSpans(ansiOut, cols, rows+scrollback, render.DraculaTheme())
-		}
-	}
-
-	return &CaptureResult{
-		Session:           session,
-		Cols:              cols,
-		Rows:              rows,
-		CursorX:           cursorX,
-		CursorY:           cursorY,
-		CursorVisible:     cursorVisible,
-		ForegroundCommand: fgCmd,
-		Text:              text,
-		ANSI:              ansiOut,
-		Styles:            styleSpans,
+	cols, _ := strconv.Atoi(parts[1])
+	rows, _ := strconv.Atoi(parts[2])
+	cursorX, _ := strconv.Atoi(parts[3])
+	cursorY, _ := strconv.Atoi(parts[4])
+	historySize, _ := strconv.Atoi(parts[7])
+	return paneMetadata{
+		paneID:        parts[0],
+		cols:          cols,
+		rows:          rows,
+		cursorX:       cursorX,
+		cursorY:       cursorY,
+		cursorVisible: parts[5] != "0",
+		fgCmd:         parts[6],
+		historySize:   historySize,
 	}, nil
+}
+
+func (c *Client) captureSnapshot(ctx context.Context, session string, includeANSI bool, scrollback int, includeStyles bool) (*CaptureResult, error) {
+	targetSession := "=" + session + ":"
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		before, err := c.queryPaneMetadata(ctx, targetSession)
+		if err != nil {
+			return nil, err
+		}
+		targetPane := before.paneID
+		if targetPane == "" {
+			targetPane = targetSession
+		}
+
+		actualHistory := scrollback
+		if actualHistory < 0 {
+			actualHistory = 0
+		}
+		if actualHistory > before.historySize {
+			actualHistory = before.historySize
+		}
+
+		var (
+			viewportANSI string
+			selectedText string
+			styleSpans   []render.StyleSpan
+		)
+
+		if actualHistory == 0 {
+			if includeANSI || includeStyles {
+				rawANSI, stderr, err := c.run(ctx, false, "capture-pane", "-e", "-p", "-t", targetPane)
+				if err != nil {
+					return nil, fmt.Errorf("tmux capture-pane -e failed: %w (%s)", err, strings.TrimSpace(stderr))
+				}
+				viewportANSI = strings.TrimRight(rawANSI, "\n")
+				selectedText = strings.TrimRight(render.StripANSI(rawANSI), "\n")
+				if includeStyles {
+					styleSpans = render.ExtractStyleSpans(viewportANSI, before.cols, before.rows, render.DraculaTheme())
+				}
+			} else {
+				plainOut, stderr, err := c.run(ctx, false, "capture-pane", "-p", "-t", targetPane)
+				if err != nil {
+					return nil, fmt.Errorf("tmux capture-pane failed: %w (%s)", err, strings.TrimSpace(stderr))
+				}
+				selectedText = strings.TrimRight(plainOut, "\n")
+			}
+		} else {
+			// Separate viewport ANSI (always pane-relative for screenshots) from
+			// selected textual scrollback+viewport.
+			if includeANSI {
+				rawViewANSI, stderr, err := c.run(ctx, false, "capture-pane", "-e", "-p", "-t", targetPane)
+				if err != nil {
+					return nil, fmt.Errorf("tmux capture-pane -e failed: %w (%s)", err, strings.TrimSpace(stderr))
+				}
+				viewportANSI = strings.TrimRight(rawViewANSI, "\n")
+			}
+			if includeStyles {
+				rawHistANSI, stderr, err := c.run(ctx, false, "capture-pane", "-e", "-p", "-t", targetPane, "-S", fmt.Sprintf("-%d", actualHistory))
+				if err != nil {
+					return nil, fmt.Errorf("tmux capture-pane -e -S failed: %w (%s)", err, strings.TrimSpace(stderr))
+				}
+				selectedText = strings.TrimRight(render.StripANSI(rawHistANSI), "\n")
+				styleSpans = render.ExtractStyleSpans(strings.TrimRight(rawHistANSI, "\n"), before.cols, before.rows+actualHistory, render.DraculaTheme())
+			} else {
+				plainOut, stderr, err := c.run(ctx, false, "capture-pane", "-p", "-t", targetPane, "-S", fmt.Sprintf("-%d", actualHistory))
+				if err != nil {
+					return nil, fmt.Errorf("tmux capture-pane -S failed: %w (%s)", err, strings.TrimSpace(stderr))
+				}
+				selectedText = strings.TrimRight(plainOut, "\n")
+			}
+		}
+
+		// Verify pane identity and geometry did not change mid-capture.
+		after, err := c.queryPaneMetadata(ctx, targetPane)
+		if err != nil {
+			return nil, err
+		}
+		if after.paneID != before.paneID || after.cols != before.cols || after.rows != before.rows {
+			if attempt+1 < maxAttempts {
+				continue
+			}
+			return nil, fmt.Errorf("pane geometry changed during capture (%dx%d -> %dx%d)", before.cols, before.rows, after.cols, after.rows)
+		}
+
+		return &CaptureResult{
+			Session:           session,
+			Cols:              before.cols,
+			Rows:              before.rows,
+			CursorX:           before.cursorX,
+			CursorY:           before.cursorY,
+			CursorVisible:     before.cursorVisible,
+			ForegroundCommand: before.fgCmd,
+			Text:              selectedText,
+			ANSI:              viewportANSI,
+			Styles:            styleSpans,
+			ViewportStartRow:  actualHistory,
+		}, nil
+	}
+	return nil, fmt.Errorf("capture failed after %d retries", maxAttempts)
 }
 
 func compileMultilineRegex(expr string) (*regexp.Regexp, error) {

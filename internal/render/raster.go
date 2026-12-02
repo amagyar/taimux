@@ -92,6 +92,150 @@ func GetFontPipeline(preferredFont string, fontSize float64) *FontPipeline {
 	return p
 }
 
+// Shared raster and capture validation limits published identically across CLI, MCP,
+// standalone renderers, and flight recording.
+const (
+	MinScale        = 0.25
+	MaxScale        = 4.0
+	MinFontSize     = 6.0
+	MaxFontSize     = 48.0
+	MaxScrollback   = 50_000
+	MaxGridDim      = 4096
+	MaxRasterPixels = 16_000_000
+)
+
+// ValidationError identifies a specific field that failed capture or raster validation.
+type ValidationError struct {
+	Field   string
+	Message string
+}
+
+func (e *ValidationError) Error() string {
+	return fmt.Sprintf("%s: %s", e.Field, e.Message)
+}
+
+// CellDimensionsForFontSize returns the exact pixel cell width and height used by FontPipeline.
+func CellDimensionsForFontSize(fontSize float64) (int, int) {
+	if fontSize <= 0 {
+		fontSize = 14.0
+	}
+	cellW := int(fontSize * 0.62)
+	if cellW < 8 {
+		cellW = 8
+	}
+	cellH := int(fontSize * 1.45)
+	if cellH < 16 {
+		cellH = 16
+	}
+	return cellW, cellH
+}
+
+// ValidateRasterOptions validates scale, font size, viewport dimensions, crop containment,
+// overflow-safe pixel arithmetic, and the 16 million pixel budget for both unscaled source
+// and scaled destination images before any image allocation occurs.
+func ValidateRasterOptions(opts RasterOptions) error {
+	scale := opts.Scale
+	if math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return &ValidationError{Field: "scale", Message: "must be a finite number between 0.25 and 4"}
+	}
+	if scale == 0 {
+		scale = 1.0
+	} else if scale < MinScale || scale > MaxScale {
+		return &ValidationError{Field: "scale", Message: "must be between 0.25 and 4"}
+	}
+
+	fontSize := opts.FontSize
+	if math.IsNaN(fontSize) || math.IsInf(fontSize, 0) {
+		return &ValidationError{Field: "font_size", Message: "must be a finite number between 6 and 48"}
+	}
+	if fontSize == 0 {
+		fontSize = 14.0
+	} else if fontSize < MinFontSize || fontSize > MaxFontSize {
+		return &ValidationError{Field: "font_size", Message: "must be between 6 and 48"}
+	}
+
+	cols, rows := opts.Cols, opts.Rows
+	if cols <= 0 || rows <= 0 || cols > MaxGridDim || rows > MaxGridDim {
+		return &ValidationError{Field: "viewport", Message: "dimensions must be between 1 and 4096 cells"}
+	}
+
+	effCols, effRows := cols, rows
+	if opts.Region != nil {
+		reg := opts.Region
+		if reg.Col < 0 || reg.Row < 0 || reg.Width <= 0 || reg.Height <= 0 {
+			return &ValidationError{Field: "region", Message: "col/row must be >= 0 and width/height must be > 0"}
+		}
+		if reg.Col >= cols || reg.Row >= rows || reg.Width > cols-reg.Col || reg.Height > rows-reg.Row {
+			return &ValidationError{Field: "region", Message: "crop rectangle lies outside the viewport"}
+		}
+		effCols = reg.Width
+		effRows = reg.Height
+	}
+
+	cw, ch := CellDimensionsForFontSize(fontSize)
+	// Always validate the full uncropped source viewport against the 16M pixel budget so a tiny
+	// crop cannot bypass source allocation limits.
+	baseCols := int64(cols)
+	baseRows := int64(rows)
+	if opts.Ruler {
+		baseCols += 4
+		baseRows++
+	}
+	if err := checkPixelBudget("screenshot", baseCols, baseRows, int64(cw), int64(ch), 1.0); err != nil {
+		return err
+	}
+
+	gridCols := int64(effCols)
+	gridRows := int64(effRows)
+	if opts.Ruler {
+		gridCols += 4
+		gridRows++
+	}
+	if err := checkPixelBudget("screenshot", gridCols, gridRows, int64(cw), int64(ch), 1.0); err != nil {
+		return err
+	}
+	if scale != 1.0 {
+		if err := checkPixelBudget("screenshot", gridCols, gridRows, int64(cw), int64(ch), scale); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkPixelBudget(field string, gridCols, gridRows, cw, ch int64, scale float64) error {
+	if gridCols <= 0 || gridRows <= 0 || cw <= 0 || ch <= 0 {
+		return &ValidationError{Field: field, Message: "image dimensions must be positive"}
+	}
+	if gridCols > math.MaxInt64/cw || gridRows > math.MaxInt64/ch {
+		return &ValidationError{Field: field, Message: "image dimensions overflow"}
+	}
+	srcW := gridCols * cw
+	srcH := gridRows * ch
+	if srcW > math.MaxInt64/srcH || srcW*srcH > MaxRasterPixels {
+		return &ValidationError{Field: field, Message: "exceeds the 16 million pixel limit"}
+	}
+	if scale == 1.0 {
+		return nil
+	}
+	dstWf := math.Round(float64(srcW) * scale)
+	dstHf := math.Round(float64(srcH) * scale)
+	if math.IsNaN(dstWf) || math.IsInf(dstWf, 0) || math.IsNaN(dstHf) || math.IsInf(dstHf, 0) || dstWf <= 0 || dstHf <= 0 {
+		return &ValidationError{Field: field, Message: "scaled image dimensions are invalid"}
+	}
+	if dstWf > float64(MaxRasterPixels) || dstHf > float64(MaxRasterPixels) || dstWf*dstHf > float64(MaxRasterPixels) {
+		return &ValidationError{Field: field, Message: "scaled image exceeds the 16 million pixel limit"}
+	}
+	return nil
+}
+
+// RasterizeChecked validates opts before allocating and renders opts.ANSI to an *image.RGBA.
+func RasterizeChecked(opts RasterOptions) (*image.RGBA, error) {
+	if err := ValidateRasterOptions(opts); err != nil {
+		return nil, err
+	}
+	return Rasterize(opts), nil
+}
+
 // Rasterize builds a CellGrid from opts.ANSI and renders it to an *image.RGBA buffer
 // with optional synthetic cursor highlighting, coordinate ruler margins, region cropping, and scaling.
 func Rasterize(opts RasterOptions) *image.RGBA {
@@ -152,6 +296,15 @@ func cropCellGrid(grid *CellGrid, reg *CropRegion) *CellGrid {
 	sub.CursorVisible = grid.CursorVisible
 	for r := 0; r < subRows; r++ {
 		copy(sub.Cells[r], grid.Cells[startRow+r][startCol:endCol])
+		// If the crop starts on a continuation cell of a wide glyph, preserve a reference
+		// to its leading cell so the right half of that glyph clips cleanly at col 0.
+		if startCol > 0 && subCols > 0 && sub.Cells[r][0].Continuation {
+			lead := grid.Cells[startRow+r][startCol-1]
+			if !lead.Continuation && lead.CellWidth() == 2 {
+				leadCopy := lead
+				sub.Cells[r][0].CroppedLead = &leadCopy
+			}
+		}
 	}
 	return sub
 }
@@ -204,9 +357,12 @@ func RasterizeGrid(grid *CellGrid, p *FontPipeline, showCursor bool, ruler bool)
 		drawRulerOverlay(img, grid, p, originX, originY)
 	}
 
+	gridClip := image.Rect(originX, originY, originX+grid.Cols*cw, originY+grid.Rows*ch)
+
 	for r := 0; r < grid.Rows; r++ {
 		py := originY + r*ch
 		rowCells := grid.Cells[r]
+		// Pass 1: backgrounds, cursor highlight, and underlines across all cells (including continuations).
 		for c := 0; c < grid.Cols; c++ {
 			px := originX + c*cw
 			cell := rowCells[c]
@@ -219,14 +375,37 @@ func RasterizeGrid(grid *CellGrid, p *FontPipeline, showCursor bool, ruler bool)
 
 			fillRGBARect(img, px, py, px+cw, py+ch, bg)
 
-			if cell.Rune != ' ' && cell.Rune != 0 {
-				mask, _ := p.ResolveStyledGlyph(cell.Rune, cell.Bold, cell.Italic)
-				blitAlphaMask(img, px, py, mask, fg)
-			}
-
 			if cell.Underline {
 				uy := py + ch - 2
 				fillRGBARect(img, px, uy, px+cw, uy+1, fg)
+			}
+		}
+
+		// Pass 2: foreground glyphs (wide glyphs span 2*cw without being overwritten by continuation BG).
+		for c := 0; c < grid.Cols; c++ {
+			px := originX + c*cw
+			cell := rowCells[c]
+			fg, _ := cell.EffectiveColors()
+			if showCursor && grid.CursorVisible && c == grid.CursorX && r == grid.CursorY {
+				fg = grid.Theme.CursorFG
+			}
+
+			if cell.Continuation {
+				// If a crop began on this continuation cell at column 0, clip the right half of its leading glyph.
+				if c == 0 && cell.CroppedLead != nil {
+					leadText := cell.CroppedLead.Text()
+					if leadText != "" && leadText != " " {
+						mask, _ := p.ResolveGraphemeGlyph(leadText, 2, cell.CroppedLead.Bold, cell.CroppedLead.Italic)
+						blitAlphaMaskClipped(img, px-cw, py, mask, fg, image.Rect(originX, py, originX+cw, py+ch))
+					}
+				}
+				continue
+			}
+
+			text := cell.Text()
+			if text != "" && text != " " {
+				mask, _ := p.ResolveGraphemeGlyph(text, cell.CellWidth(), cell.Bold, cell.Italic)
+				blitAlphaMaskClipped(img, px, py, mask, fg, gridClip)
 			}
 		}
 	}
@@ -320,11 +499,18 @@ func fillRGBARect(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
 }
 
 func blitAlphaMask(dst *image.RGBA, dstX, dstY int, mask *image.Alpha, fg color.RGBA) {
+	blitAlphaMaskClipped(dst, dstX, dstY, mask, fg, dst.Bounds())
+}
+
+func blitAlphaMaskClipped(dst *image.RGBA, dstX, dstY int, mask *image.Alpha, fg color.RGBA, clip image.Rectangle) {
 	if mask == nil {
 		return
 	}
 	mb := mask.Bounds()
-	db := dst.Bounds()
+	db := dst.Bounds().Intersect(clip)
+	if db.Empty() {
+		return
+	}
 	w := mb.Dx()
 	h := mb.Dy()
 
@@ -375,9 +561,12 @@ func EncodePNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderPNG renders opts to PNG bytes in memory.
+// RenderPNG validates opts and renders them to PNG bytes in memory.
 func RenderPNG(opts RasterOptions) ([]byte, error) {
-	img := Rasterize(opts)
+	img, err := RasterizeChecked(opts)
+	if err != nil {
+		return nil, err
+	}
 	return EncodePNG(img)
 }
 

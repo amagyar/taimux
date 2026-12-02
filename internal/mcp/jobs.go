@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/adev/taimux/internal/app"
+	"github.com/adev/taimux/internal/render"
 )
 
 func jobToolDefinitions() []ToolDefinition {
@@ -57,18 +58,55 @@ func (s *Server) validateTool(ctx context.Context, name string, raw json.RawMess
 			}
 		}
 	}
-	for _, field := range []string{"timeout_ms", "settle_ms", "for_ms", "scrollback", "scroll_lines"} {
+	for _, field := range []string{"timeout_ms", "settle_ms", "for_ms", "scrollback", "scroll_lines", "max_bytes"} {
 		if value, exists := fields[field]; exists {
 			var number int64
 			if err := json.Unmarshal(value, &number); err != nil {
 				return &app.Error{Code: "invalid_argument", Message: field + ": must be an integer"}
 			}
+			minValue := int64(0)
 			maxValue := int64(86400000)
-			if field == "scroll_lines" {
+			switch field {
+			case "scroll_lines":
 				maxValue = 1000
+			case "scrollback":
+				maxValue = render.MaxScrollback
+			case "max_bytes":
+				minValue = 1
+				maxValue = app.MaxCaptureMaxBytes
 			}
-			if number < 0 || number > maxValue {
-				return &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("%s: must be between 0 and %d", field, maxValue)}
+			if number < minValue || number > maxValue {
+				return &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("%s: must be between %d and %d", field, minValue, maxValue)}
+			}
+		}
+	}
+	if name == "taimux_capture" {
+		if cursorRaw, hasCursor := fields["cursor"]; hasCursor {
+			var cursor string
+			if err := json.Unmarshal(cursorRaw, &cursor); err != nil {
+				return &app.Error{Code: "invalid_argument", Message: "cursor: must be a string"}
+			}
+			if cursor != "" {
+				var scrollback, settleMs int
+				var waitFor, waitForNew, region string
+				var styles, screenshot, ruler bool
+				var scale float64
+				_ = json.Unmarshal(fields["scrollback"], &scrollback)
+				_ = json.Unmarshal(fields["settle_ms"], &settleMs)
+				_ = json.Unmarshal(fields["wait_for"], &waitFor)
+				_ = json.Unmarshal(fields["wait_for_new"], &waitForNew)
+				_ = json.Unmarshal(fields["styles"], &styles)
+				_ = json.Unmarshal(fields["screenshot"], &screenshot)
+				_ = json.Unmarshal(fields["ruler"], &ruler)
+				_ = json.Unmarshal(fields["region"], &region)
+				_ = json.Unmarshal(fields["scale"], &scale)
+				hasShot := screenshot || ruler || region != "" || scale != 0
+				if err := app.ValidateContinuation(cursor, scrollback, waitFor, waitForNew, 0, styles, hasShot); err != nil {
+					return err
+				}
+				if settleMs != 0 {
+					return &app.Error{Code: "invalid_argument", Message: "cursor: cannot be combined with wait_for, wait_for_new, or settle"}
+				}
 			}
 		}
 	}
@@ -92,7 +130,7 @@ func (s *Server) validateTool(ctx context.Context, name string, raw json.RawMess
 		_ = json.Unmarshal(fields["scale"], &scale)
 		_ = json.Unmarshal(fields["ruler"], &ruler)
 		if hasScale && scale == 0 {
-			return &app.Error{Code: "invalid_argument", Message: "scale: must be greater than 0"}
+			return &app.Error{Code: "invalid_argument", Message: "scale: must be between 0.25 and 4"}
 		}
 		info, err := s.Service.Session(ctx, session)
 		if err != nil {

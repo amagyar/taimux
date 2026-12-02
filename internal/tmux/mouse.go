@@ -53,6 +53,7 @@ type MouseOptions struct {
 	Timeout         time.Duration
 	Scrollback      int
 	Styles          bool
+	MaxBytes        int
 }
 
 // ValidateMouseBounds verifies that 0-based (Col, Row) and optional drag destination

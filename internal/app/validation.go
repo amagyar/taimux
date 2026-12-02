@@ -1,7 +1,8 @@
 package app
 
 import (
-	"math"
+	"errors"
+	"fmt"
 	"regexp"
 	"time"
 
@@ -25,60 +26,63 @@ func validateObservation(waitFor, waitForNew string, settle, timeout time.Durati
 	if timeout < 0 {
 		return invalid("timeout", "must be nonnegative")
 	}
-	if scrollback < 0 {
-		return invalid("scrollback", "must be nonnegative")
+	if scrollback < 0 || scrollback > render.MaxScrollback {
+		return invalid("scrollback", fmt.Sprintf("must be between 0 and %d", render.MaxScrollback))
 	}
 	return nil
 }
 
-// ValidateScreenshot runs before a terminal action, so invalid render options
-// cannot leave input partially applied. Capture pagination is a separate API.
+// ValidateMaxBytes validates the per-page capture byte budget (0 means default 64 KiB).
+func ValidateMaxBytes(maxBytes int) error {
+	if maxBytes < 0 || maxBytes > MaxCaptureMaxBytes {
+		return invalid("max_bytes", fmt.Sprintf("must be between 1 and %d", MaxCaptureMaxBytes))
+	}
+	return nil
+}
+
+// ValidateContinuation rejects ambiguous continuation requests that also supply new
+// capture selectors (scrollback, wait/settle, styles, or screenshot).
+func ValidateContinuation(cursor string, scrollback int, waitFor, waitForNew string, settle time.Duration, styles bool, hasScreenshot bool) error {
+	if cursor == "" {
+		return nil
+	}
+	if scrollback != 0 {
+		return invalid("cursor", "cannot be combined with scrollback; only max_bytes and format may vary on continuation")
+	}
+	if waitFor != "" || waitForNew != "" || settle != 0 {
+		return invalid("cursor", "cannot be combined with wait_for, wait_for_new, or settle")
+	}
+	if styles {
+		return invalid("cursor", "cannot be combined with styles; continuation inherits the original snapshot's styles")
+	}
+	if hasScreenshot {
+		return invalid("cursor", "cannot be combined with screenshot")
+	}
+	return nil
+}
+
+// ValidateScreenshot runs before a terminal action or image allocation, delegating
+// to render.ValidateRasterOptions so CLI, MCP, recorder, and standalone rendering
+// enforce identical limits (scale [0.25,4], font_size [6,48], crop containment, 16M pixels).
 func ValidateScreenshot(region string, scale, fontSize float64, cols, rows int, ruler bool) error {
-	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 0 || scale > 16 {
-		return invalid("scale", "must be greater than 0 and at most 16")
-	}
-	if scale == 0 {
-		scale = 1
-	}
-	if math.IsNaN(fontSize) || math.IsInf(fontSize, 0) || fontSize < 0 || fontSize > 128 {
-		return invalid("font_size", "must be between 0 and 128")
-	}
-	if fontSize == 0 {
-		fontSize = 14
-	}
 	crop, err := render.ParseCropRegion(region)
 	if err != nil {
 		return invalid("region", err.Error())
 	}
-	if cols <= 0 || rows <= 0 || cols > 4096 || rows > 4096 {
-		return invalid("viewport", "dimensions must be between 1 and 4096 cells")
-	}
-	// The current rasterizer allocates its source image before cropping/scaling.
-	// A tiny requested crop must not bypass that source allocation budget.
-	baseCols, baseRows := cols, rows
-	if ruler {
-		baseCols += 4
-		baseRows++
-	}
-	baseWidth := float64(baseCols) * math.Max(8, math.Floor(fontSize*.62))
-	baseHeight := float64(baseRows) * math.Max(16, math.Floor(fontSize*1.45))
-	if baseWidth > 32768 || baseHeight > 32768 || baseWidth*baseHeight > 64<<20 {
-		return invalid("screenshot", "source viewport exceeds the 64-megapixel render budget")
-	}
-	if crop != nil {
-		if crop.Col >= cols || crop.Row >= rows || crop.Width > cols-crop.Col || crop.Height > rows-crop.Row {
-			return invalid("region", "outside the viewport")
+	err = render.ValidateRasterOptions(render.RasterOptions{
+		Cols:     cols,
+		Rows:     rows,
+		Ruler:    ruler,
+		Region:   crop,
+		Scale:    scale,
+		FontSize: fontSize,
+	})
+	if err != nil {
+		var valErr *render.ValidationError
+		if errors.As(err, &valErr) {
+			return invalid(valErr.Field, valErr.Message)
 		}
-		cols, rows = crop.Width, crop.Height
-	}
-	if ruler {
-		cols += 4
-		rows++
-	}
-	w := float64(cols) * math.Max(8, math.Floor(fontSize*.62)) * scale
-	h := float64(rows) * math.Max(16, math.Floor(fontSize*1.45)) * scale
-	if w > 32768 || h > 32768 || w*h > 64<<20 {
-		return invalid("screenshot", "exceeds the 64-megapixel render budget")
+		return invalid("screenshot", err.Error())
 	}
 	return nil
 }

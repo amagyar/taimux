@@ -51,11 +51,13 @@ func applicationError(err error) error {
 }
 
 type Service struct {
-	Client       *tmux.Client
-	OutputLimit  int64
-	Recording    config.RecordingConfig
-	Screenshot   config.ScreenshotConfig
-	spawnSampler func(socket, tmuxBin, session, sessionID, recDir string, intervalMs int, shotCfg config.ScreenshotConfig) error
+	Client              *tmux.Client
+	OutputLimit         int64
+	Recording           config.RecordingConfig
+	Screenshot          config.ScreenshotConfig
+	SnapshotTTL         time.Duration
+	SnapshotCacheBudget int64
+	spawnSampler        func(socket, tmuxBin, session, sessionID, recDir string, intervalMs int, shotCfg config.ScreenshotConfig) error
 }
 
 func New(client *tmux.Client, limits ...int64) *Service {
@@ -236,6 +238,9 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 		return nil, err
 	}
+	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
+		return nil, err
+	}
 	if opts.Text != nil && len(opts.Keys) > 0 {
 		return nil, invalid("text", "cannot combine literal text and keys")
 	}
@@ -263,10 +268,20 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 			res.RecordingError = recErr.Error()
 		}
 	}
+	if res != nil {
+		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, res, opts.MaxBytes); pageErr != nil {
+			return nil, pageErr
+		} else {
+			res = paged
+		}
+	}
 	return res, err
 }
 func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.CaptureResult, error) {
 	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		return nil, err
+	}
+	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
 		return nil, err
 	}
 	if _, err := tmux.FormatSGRMouseSequences(opts); err != nil {
@@ -300,10 +315,20 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 			res.RecordingError = recErr.Error()
 		}
 	}
+	if res != nil {
+		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, res, opts.MaxBytes); pageErr != nil {
+			return nil, pageErr
+		} else {
+			res = paged
+		}
+	}
 	return res, err
 }
 func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.CaptureResult, error) {
 	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		return nil, err
+	}
+	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
 		return nil, err
 	}
 	if opts.For < 0 || opts.For > 24*time.Hour {
@@ -331,10 +356,24 @@ func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.Captur
 				result.RecordingError = recErr.Error()
 			}
 		}
+		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, result, opts.MaxBytes); pageErr != nil {
+			return nil, pageErr
+		} else {
+			result = paged
+		}
 	}
 	return result, err
 }
 func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.CaptureResult, error) {
+	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
+		return nil, err
+	}
+	if opts.Cursor != "" {
+		if err := ValidateContinuation(opts.Cursor, opts.Scrollback, opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Styles, false); err != nil {
+			return nil, err
+		}
+		return s.ContinueCapture(ctx, opts.Session, opts.Cursor, opts.MaxBytes)
+	}
 	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 		return nil, err
 	}
@@ -359,6 +398,11 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 			}); recErr != nil {
 				result.RecordingError = recErr.Error()
 			}
+		}
+		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, result, opts.MaxBytes); pageErr != nil {
+			return nil, pageErr
+		} else {
+			result = paged
 		}
 	}
 	return result, err

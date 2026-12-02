@@ -77,7 +77,18 @@ taimux capture dev
 taimux capture dev --scrollback 100 --styles --format json
 taimux capture dev --screenshot /tmp/dev.png --ruler
 taimux capture dev --screenshot /tmp/dialog.png --region 10,5,40,12 --scale 2
+
+# Bounded incremental captures (64 KiB default page, 1 MiB max; continuations read the original snapshot)
+taimux capture dev --scrollback 500 --max-bytes 4096 --format json
+taimux capture dev --cursor '<next_cursor>' --max-bytes 4096 --format json
 ```
+
+### Capture coordinates, Unicode width, and limits
+
+- **Viewport-relative imagery vs. snapshot-relative text:** Screenshots, `--region` crops, `--ruler` margins, `cursor_x`/`cursor_y`, and `click`/`scroll` targets are always relative to the visible pane—even when `--scrollback` is requested. Textual scrollback and `--styles` rows are relative to the captured snapshot, with `viewport_start_row` reporting where the visible viewport starts inside that snapshot.
+- **Unicode cell policy:** Parsing, style spans, rulers, crops, and PNG rasterization share one pinned UTF-8 grapheme/width policy matching default macOS/Linux tmux (`East Asian Ambiguous = 1 cell`, CJK Wide/Fullwidth = `2 cells`, combining marks = `0 cells`, VS16/ZWJ emoji = `2 cells`). Fallback fonts may differ visually in emoji art, but occupied cell positions and following columns remain aligned.
+- **Bounded pagination:** `capture`, `send`, `mouse`, `scroll`, and `wait` bound returned text via `--max-bytes` / `max_bytes` (default `65536`, max `1048576`) without splitting UTF-8 or grapheme clusters. Selected snapshots retain up to `16 MiB` of newest complete rows (reporting `omitted_rows`/`omitted_bytes` if capped) in a private `128 MiB` per-namespace cache shared across CLI and MCP with a 5-minute sliding expiry. Truncated text responses end with a `[taimux: truncated ...]` annotation; JSON/MCP return `snapshot_id`, `has_more`, `next_cursor`, `text_start_row`, and `text_start_col`. Continuations (`--cursor` / `cursor`) cannot be combined with new `scrollback`, `wait`, `styles`, or `screenshot` selectors, and return `budget_too_small`, `invalid_cursor`, or `cursor_expired` on errors.
+- **Shared validation limits:** CLI, MCP, and standalone/recorder rendering enforce identical limits before injecting input or allocating images: `scale` in `[0.25, 4]`, `font_size` in `[6, 48]`, `scrollback` in `[0, 50000]`, crop regions strictly inside the viewport, and at most `16,000,000` pixels for both unscaled source and scaled destination images.
 
 ## Durable command jobs
 
