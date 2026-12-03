@@ -56,8 +56,8 @@ func TestServiceRecordingTransactionalRollback(t *testing.T) {
 
 	cfg.Recording.OutputDir = goodRoot
 	svc2 := NewWithConfig(client, cfg)
-	svc2.spawnSampler = func(_, _, _, _, _ string, _ int, _ config.ScreenshotConfig) error {
-		return fmt.Errorf("simulated sampler launch failure")
+	svc2.spawnSampler = func(_, _, _, _, _ string, _ int, _ config.ScreenshotConfig) (int, error) {
+		return 0, fmt.Errorf("simulated sampler launch failure")
 	}
 	if _, err := svc2.Start(ctx, tmux.StartOptions{Name: "rb-sampler", Command: []string{"/bin/sh"}}); err == nil {
 		t.Fatal("expected Start to fail when sampler spawn fails")
@@ -241,5 +241,173 @@ func TestSamplerStopsOnRapidKillAndNameReuse(t *testing.T) {
 	}
 	if err := svc.Kill(ctx, "reuse"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestServiceKillAndRollbackLeaveNoLateWrites(t *testing.T) {
+	ctx := context.Background()
+	socket := fmt.Sprintf("taimux-app-rec-join-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.KillAll(ctx) })
+
+	// 1. Rapid start/kill with fast sampler leaves no late writes after Kill returns.
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Recording.Enabled = true
+	cfg.Recording.OutputDir = root
+	cfg.Recording.IntervalMs = 15
+	svc := NewWithConfig(client, cfg)
+
+	info, err := svc.Start(ctx, tmux.StartOptions{
+		Name:    "rapid-kill",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Kill(ctx, "rapid-kill"); err != nil {
+		t.Fatal(err)
+	}
+
+	eventsAfterKill, err := os.ReadFile(filepath.Join(info.RecordingDir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	framesAfterKill, err := os.ReadDir(filepath.Join(info.RecordingDir, "frames"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sleep several sampler intervals and confirm nothing else was written.
+	time.Sleep(100 * time.Millisecond)
+
+	eventsLater, err := os.ReadFile(filepath.Join(info.RecordingDir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(eventsLater) != string(eventsAfterKill) {
+		t.Fatalf("sampler wrote late events after Kill returned:\nbefore:\n%s\nafter:\n%s", eventsAfterKill, eventsLater)
+	}
+	framesLater, err := os.ReadDir(filepath.Join(info.RecordingDir, "frames"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(framesLater) != len(framesAfterKill) {
+		t.Fatalf("sampler wrote late frames after Kill returned: before=%d after=%d", len(framesAfterKill), len(framesLater))
+	}
+	if err := os.RemoveAll(info.RecordingDir); err != nil {
+		t.Fatalf("RemoveAll after Kill failed (stray writer?): %v", err)
+	}
+
+	// 2. EmergencyKill also stops and joins the sampler.
+	emInfo, err := svc.Start(ctx, tmux.StartOptions{
+		Name:    "rapid-emkill",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.EmergencyKill(ctx, emInfo.Name, emInfo.ID); err != nil {
+		t.Fatal(err)
+	}
+	emEventsAfter, err := os.ReadFile(filepath.Join(emInfo.RecordingDir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	emEventsLater, err := os.ReadFile(filepath.Join(emInfo.RecordingDir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(emEventsLater) != string(emEventsAfter) {
+		t.Fatalf("sampler wrote late events after EmergencyKill returned")
+	}
+
+	// 3. Startup rollback stops an already-started sampler before CleanupPartialRun.
+	rbRoot := t.TempDir()
+	rbCfg := cfg
+	rbCfg.Recording.OutputDir = rbRoot
+	rbSvc := NewWithConfig(client, rbCfg)
+	var startedRecDir string
+	rbSvc.spawnSampler = func(sock, tmuxBin, session, sessionID, recDir string, intervalMs int, shotCfg config.ScreenshotConfig) (int, error) {
+		startedRecDir = recDir
+		pid, startErr := recorder.StartBackgroundSamplerForRun(sock, tmuxBin, session, sessionID, recDir, intervalMs, shotCfg)
+		if startErr != nil {
+			return pid, startErr
+		}
+		return pid, fmt.Errorf("simulated post-spawn failure")
+	}
+	if _, err := rbSvc.Start(ctx, tmux.StartOptions{
+		Name:    "rb-started-sampler",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	}); err == nil {
+		t.Fatal("expected Start to fail on simulated post-spawn failure")
+	}
+	if startedRecDir == "" {
+		t.Fatal("expected spawnSampler to be invoked")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(startedRecDir); !os.IsNotExist(err) {
+		t.Fatalf("expected rolled-back run directory %s to stay removed, got err=%v", startedRecDir, err)
+	}
+	if err := os.RemoveAll(rbRoot); err != nil {
+		t.Fatalf("RemoveAll on rollback root failed: %v", err)
+	}
+
+	// 4. Non-zero SamplerPID is persisted in recording.json, and KillAll stops/joins samplers.
+	pidRoot := t.TempDir()
+	pidCfg := cfg
+	pidCfg.Recording.OutputDir = pidRoot
+	pidSvc := NewWithConfig(client, pidCfg)
+	const mockSamplerPID = 99999999
+	pidSvc.spawnSampler = func(sock, tmuxBin, session, sessionID, recDir string, intervalMs int, shotCfg config.ScreenshotConfig) (int, error) {
+		if _, err := recorder.StartBackgroundSamplerForRun(sock, tmuxBin, session, sessionID, recDir, intervalMs, shotCfg); err != nil {
+			return 0, err
+		}
+		return mockSamplerPID, nil
+	}
+	pidInfo, err := pidSvc.Start(ctx, tmux.StartOptions{
+		Name:    "pid-persist-killall",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtDir, err := existingRuntimeDir(socket, pidInfo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := loadRecordingBinding(rtDir)
+	if err != nil || binding == nil {
+		t.Fatalf("loadRecordingBinding failed: binding=%+v err=%v", binding, err)
+	}
+	if binding.SamplerPID != mockSamplerPID {
+		t.Fatalf("expected persisted SamplerPID=%d, got %d", mockSamplerPID, binding.SamplerPID)
+	}
+	if err := pidSvc.KillAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	kaEventsAfter, err := os.ReadFile(filepath.Join(pidInfo.RecordingDir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	kaEventsLater, err := os.ReadFile(filepath.Join(pidInfo.RecordingDir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(kaEventsLater) != string(kaEventsAfter) {
+		t.Fatalf("sampler wrote late events after KillAll returned")
 	}
 }

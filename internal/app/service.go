@@ -57,7 +57,7 @@ type Service struct {
 	Screenshot          config.ScreenshotConfig
 	SnapshotTTL         time.Duration
 	SnapshotCacheBudget int64
-	spawnSampler        func(socket, tmuxBin, session, sessionID, recDir string, intervalMs int, shotCfg config.ScreenshotConfig) error
+	spawnSampler        func(socket, tmuxBin, session, sessionID, recDir string, intervalMs int, shotCfg config.ScreenshotConfig) (int, error)
 }
 
 func New(client *tmux.Client, limits ...int64) *Service {
@@ -118,7 +118,11 @@ func (s *Service) Kill(ctx context.Context, name string) error {
 	if err != nil {
 		// Responsive tmux is not required to terminate a registered protected/full
 		// session or reconcile an unconfirmed teardown.
+		registeredID := s.Client.RegisteredSessionID(name)
 		if killErr := s.Client.Kill(ctx, name); killErr == nil {
+			if registeredID != "" {
+				stopSessionSampler(ctx, s.Client.Socket, registeredID)
+			}
 			return nil
 		} else {
 			return applicationError(killErr)
@@ -126,7 +130,11 @@ func (s *Service) Kill(ctx context.Context, name string) error {
 	}
 	info, err := bound.Session(ctx, name)
 	if err != nil {
+		registeredID := s.Client.RegisteredSessionID(name)
 		if killErr := bound.Kill(ctx, name); killErr == nil {
+			if registeredID != "" {
+				stopSessionSampler(ctx, s.Client.Socket, registeredID)
+			}
 			return nil
 		}
 		return err
@@ -136,6 +144,7 @@ func (s *Service) Kill(ctx context.Context, name string) error {
 	if err = bound.Kill(ctx, name); err != nil {
 		return applicationError(err)
 	}
+	stopSessionSampler(ctx, s.Client.Socket, info.ID)
 	dir, err := runtimeDir(s.Client.Socket, info.ID)
 	if err != nil {
 		return err
@@ -149,10 +158,16 @@ func (s *Service) Kill(ctx context.Context, name string) error {
 }
 
 func (s *Service) EmergencyKill(ctx context.Context, name, id string, server ...string) error {
-	if sessionID, err := s.Client.CheckEmergencyIdentity(ctx, name, id); err == nil {
-		s.terminating(sessionID)
+	sessionID := id
+	if checkedID, err := s.Client.CheckEmergencyIdentity(ctx, name, id); err == nil {
+		sessionID = checkedID
+		s.terminating(checkedID)
 	}
-	return s.Client.EmergencyKill(ctx, name, id, server...)
+	err := s.Client.EmergencyKill(ctx, name, id, server...)
+	if err == nil && sessionID != "" {
+		stopSessionSampler(ctx, s.Client.Socket, sessionID)
+	}
+	return err
 }
 func (s *Service) KillAll(ctx context.Context) error {
 	sessions, err := s.List(ctx)

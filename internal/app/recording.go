@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/adev/taimux/internal/config"
 	"github.com/adev/taimux/internal/recorder"
@@ -19,6 +20,7 @@ type recordingBinding struct {
 	SessionID  string                  `json:"session_id"`
 	Namespace  string                  `json:"namespace"`
 	IntervalMs int                     `json:"interval_ms"`
+	SamplerPID int                     `json:"sampler_pid,omitempty"`
 	Screenshot config.ScreenshotConfig `json:"screenshot"`
 }
 
@@ -88,7 +90,11 @@ func (s *Service) initSessionRecording(ctx context.Context, dir string, info *tm
 		return fmt.Errorf("initialize recording: %w", err)
 	}
 
+	var samplerPID int
 	rollback := func(cause error) error {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_ = recorder.StopSampler(stopCtx, rec.Dir, samplerPID)
+		cancel()
 		removeRecordingBinding(dir)
 		_ = recorder.CleanupPartialRun(recRoot, rec.Meta.RunID)
 		return cause
@@ -121,9 +127,9 @@ func (s *Service) initSessionRecording(ctx context.Context, dir string, info *tm
 
 	spawnFn := s.spawnSampler
 	if spawnFn == nil {
-		spawnFn = recorder.SpawnBackgroundSamplerForRun
+		spawnFn = recorder.StartBackgroundSamplerForRun
 	}
-	if err := spawnFn(
+	pid, err := spawnFn(
 		s.Client.Socket,
 		s.Client.Binary,
 		info.Name,
@@ -131,13 +137,38 @@ func (s *Service) initSessionRecording(ctx context.Context, dir string, info *tm
 		rec.Dir,
 		intervalMs,
 		shotCfg,
-	); err != nil {
+	)
+	samplerPID = pid
+	if err != nil {
 		return rollback(fmt.Errorf("start recording sampler: %w", err))
+	}
+	if pid > 0 {
+		binding.SamplerPID = pid
+		if err := saveRecordingBinding(dir, binding); err != nil {
+			return rollback(fmt.Errorf("persist recording sampler pid: %w", err))
+		}
 	}
 
 	info.RecordingRunID = rec.Meta.RunID
 	info.RecordingDir = rec.Dir
 	return nil
+}
+
+func stopSessionSampler(ctx context.Context, namespace, sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	dir, err := existingRuntimeDir(namespace, sessionID)
+	if err != nil {
+		return
+	}
+	b, err := loadRecordingBinding(dir)
+	if err != nil || b == nil {
+		return
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_ = recorder.StopSampler(stopCtx, b.RunDir, b.SamplerPID)
 }
 
 func recordToBinding(dir, expectedSessionID string, opts recorder.EventOptions) error {

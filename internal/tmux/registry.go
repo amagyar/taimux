@@ -204,6 +204,19 @@ func (c *Client) readRegistry() (registry, error) {
 	return r, nil
 }
 
+// RegisteredSessionID returns the immutable session ID recorded in the namespace
+// registry for name, or "" if no matching record exists.
+func (c *Client) RegisteredSessionID(name string) string {
+	r, err := c.readRegistry()
+	if err != nil {
+		return ""
+	}
+	if rec, ok := r.Sessions[name]; ok {
+		return rec.ID
+	}
+	return ""
+}
+
 func validateSessionRecord(name string, rec sessionRecord, dir string) error {
 	if rec.Name != name || rec.ID == "" || rec.TmuxID == "" {
 		return fmt.Errorf("invalid session record for %q", name)

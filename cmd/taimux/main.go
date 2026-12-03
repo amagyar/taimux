@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -1198,7 +1200,9 @@ func newRecordDaemonCmd(rootOpts *rootOptions) *cobra.Command {
 			if rec.Meta.Screenshot != nil {
 				shotCfg = *rec.Meta.Screenshot
 			}
-			return recorder.RunSampler(cmd.Context(), recorder.SamplerOptions{
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			return recorder.RunSampler(ctx, recorder.SamplerOptions{
 				Client:     client,
 				Recorder:   rec,
 				Session:    session,

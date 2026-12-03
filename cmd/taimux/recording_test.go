@@ -1,15 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/adev/taimux/internal/recorder"
+	"github.com/adev/taimux/internal/tmux"
 )
 
 func TestCLIRecordingPreservesRunsAndUnrecordedReuse(t *testing.T) {
@@ -198,6 +202,114 @@ func TestCLILegacyRecordingIsReadOnlyOnUnrecordedReuse(t *testing.T) {
 	for name, want := range map[string][]byte{"meta.json": meta, "events.jsonl": history} {
 		if data, err := os.ReadFile(filepath.Join(legacy, name)); err != nil || string(data) != string(want) {
 			t.Fatalf("legacy %s changed on unrecorded name reuse: %q, %v", name, data, err)
+		}
+	}
+}
+
+func TestRecordDaemonExitsCleanlyOnSIGTERM(t *testing.T) {
+	requireUnixSocketForCLI(t)
+	ctx := context.Background()
+	socket := fmt.Sprintf("taimux-daemon-sigterm-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.KillAll(ctx) })
+
+	info, err := client.Start(ctx, tmux.StartOptions{
+		Name:    "sigterm-demo",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recRoot := t.TempDir()
+	rec, err := recorder.InitRun(recRoot, recorder.InitOptions{
+		Namespace:  socket,
+		SessionID:  info.ID,
+		Session:    info.Name,
+		Cols:       info.Cols,
+		Rows:       info.Rows,
+		IntervalMs: 25,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binPath := filepath.Join(t.TempDir(), "taimux")
+	build := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	daemon := exec.Command(
+		binPath,
+		"--socket", socket,
+		"__record-daemon",
+		"--session", info.Name,
+		"--session-id", info.ID,
+		"--dir", rec.Dir,
+		"--interval-ms", "25",
+	)
+	daemon.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := daemon.Start(); err != nil {
+		t.Fatalf("start __record-daemon: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- daemon.Wait()
+	}()
+	t.Cleanup(func() {
+		if daemon.Process != nil {
+			_ = daemon.Process.Kill()
+		}
+	})
+
+	// Wait until the daemon has committed at least one frame event.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		events, err := rec.ReadEvents()
+		if err == nil && len(events) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for __record-daemon to commit initial frame")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Send SIGTERM and verify clean exit (status 0, not terminated by uncaught signal).
+	if err := daemon.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal SIGTERM: %v", err)
+	}
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("__record-daemon did not exit cleanly on SIGTERM: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for __record-daemon to exit after SIGTERM")
+	}
+
+	reopened, err := recorder.OpenSession(rec.Dir)
+	if err != nil {
+		t.Fatalf("OpenSession after SIGTERM: %v", err)
+	}
+	events, err := reopened.ReadEvents()
+	if err != nil {
+		t.Fatalf("events.jsonl corrupted after SIGTERM: %v", err)
+	}
+	if len(events) == 0 {
+		t.Fatal("expected at least one committed event in events.jsonl")
+	}
+	for _, ev := range events {
+		if ev.Frame != "" {
+			if _, err := os.Stat(filepath.Join(rec.Dir, ev.Frame)); err != nil {
+				t.Fatalf("event seq=%d references missing frame %q: %v", ev.Seq, ev.Frame, err)
+			}
 		}
 	}
 }
