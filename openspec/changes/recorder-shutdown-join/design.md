@@ -26,10 +26,11 @@ Neither mode records a cancellation handle or PID in `recordingBinding` (`intern
    - *Rationale:* In `go test`, `start` and `kill` run in the same process; canceling the context and waiting on `done` guarantees deterministic join before `t.TempDir()` cleanup runs.
    - *Alternative considered:* Polling `events.jsonl` in tests. Rejected because it hides the real lifecycle leak instead of fixing it.
 
-2. **Track detached `__record-daemon` PID in `recordingBinding` (`internal/app/recording.go`)**
-   - Return the spawned sampler PID (0 for in-process test samplers) from `SpawnBackgroundSamplerForRun` (or a new `StartBackgroundSampler` helper) and persist `SamplerPID` (and process start identity if available) in `recording.json`.
+2. **Detach and track `__record-daemon` PID in `recordingBinding` (`internal/recorder/sampler.go`, `internal/app/recording.go`)**
+   - Set `cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}` when spawning `taimux __record-daemon` so the sampler does not share the invoking `taimux start` process group and is not killed when a parent harness reaps the command's process group.
+   - Return the spawned sampler PID (0 for in-process test samplers) from `StartBackgroundSamplerForRun` (keeping `SpawnBackgroundSamplerForRun` compatible) and persist `SamplerPID` in `recording.json`.
    - On `Kill` / `KillAll` / `EmergencyKill` and startup rollback, call `recorder.StopSampler(ctx, recDir, samplerPID)`: first stop/join any in-process sampler for `recDir`; if `samplerPID > 0`, send `SIGTERM` and wait briefly (bounded timeout) for exit so the daemon finishes any in-flight commit and does not write after kill returns.
-   - *Rationale:* Handles both single-process tests and multi-process CLI/MCP lifecycles without breaking detached `taimux start --record`.
+   - *Rationale:* Fixes both halves of the daemon lifecycle: reliable survival after `taimux start --record` exits, and deterministic stop/join on `kill` or rollback.
 
 3. **Run `StopSampler` before `CleanupPartialRun` on rollback**
    - In `initSessionRecording`, ensure rollback stops/joins any started sampler before calling `recorder.CleanupPartialRun`.
