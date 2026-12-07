@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,6 +66,34 @@ func ActiveRecordingDir(namespace, sessionID string) (string, error) {
 		return "", err
 	}
 	return b.RunDir, nil
+}
+
+// sessionEndedFallback upgrades a missing/unavailable session error to session_ended
+// when a recording for that session in the same namespace ended with session_exit.
+func (s *Service) sessionEndedFallback(session string, origErr error) error {
+	appErr := applicationError(origErr)
+	var typed *Error
+	if !errors.As(appErr, &typed) || (typed.Code != "session_not_found" && typed.Code != "session_unavailable") {
+		return appErr
+	}
+	recRoot := recorder.ResolveOutputDir(s.Recording.OutputDir, "")
+	rec, err := recorder.FindSessionInNamespace(recRoot, s.Client.Socket, session)
+	if err != nil || rec == nil {
+		return appErr
+	}
+	events, err := rec.ReadEvents()
+	if err != nil || len(events) == 0 {
+		return appErr
+	}
+	last := events[len(events)-1]
+	if last.Type != "session_exit" {
+		return appErr
+	}
+	msg := fmt.Sprintf("session %q ended", session)
+	if last.ExitCode != nil {
+		msg = fmt.Sprintf("session %q ended (exit %d)", session, *last.ExitCode)
+	}
+	return &Error{Code: "session_ended", Message: msg, Cause: origErr}
 }
 
 func (s *Service) initSessionRecording(ctx context.Context, dir string, info *tmux.SessionInfo, workDir string) error {

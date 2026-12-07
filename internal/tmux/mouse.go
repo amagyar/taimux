@@ -189,13 +189,19 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 
 	targetPane := "=" + session + ":"
 	sep := metadataSeparator()
-	dimOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", targetPane, "#{window_width}"+sep+"#{window_height}")
+	dimFormat := strings.Join([]string{"#{window_width}", "#{window_height}", "#{pane_dead}", "#{pane_dead_status}"}, sep)
+	dimOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", targetPane, dimFormat)
 	if err != nil {
 		return nil, fmt.Errorf("tmux display-message failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 	parts := strings.Split(strings.TrimSpace(dimOut), sep)
 	if len(parts) < 2 {
 		return nil, fmt.Errorf("unexpected tmux window dimension output %q", dimOut)
+	}
+	if len(parts) >= 4 {
+		if paneDead, exitCode := parsePaneDead(parts[2], parts[3]); paneDead {
+			return nil, &SessionEndedError{Session: session, ExitCode: exitCode}
+		}
 	}
 	cols, _ := strconv.Atoi(parts[0])
 	rows, _ := strconv.Atoi(parts[1])

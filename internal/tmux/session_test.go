@@ -131,3 +131,86 @@ func TestSessionLifecycleAndManualGeometry(t *testing.T) {
 		t.Fatalf("expected clean 'no session named \"app\"' error, got: %v", err)
 	}
 }
+
+func TestStartKeepRemainOnExitAndListDeadStatus(t *testing.T) {
+	requireUnixSocket(t)
+	socket := fmt.Sprintf("taimux-keep-%d", time.Now().UnixNano())
+	client, err := NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+
+	// Start a live session alongside a --keep exiting session.
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "alive",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	}); err != nil {
+		t.Fatalf("Start alive failed: %v", err)
+	}
+
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "boom",
+		Cols:    80,
+		Rows:    24,
+		Keep:    true,
+		Command: []string{"/bin/sh", "-c", "echo boom; exit 7"},
+	}); err != nil {
+		t.Fatalf("Start boom --keep failed: %v", err)
+	}
+
+	// Poll List until the kept pane exits with status 7.
+	deadline := time.Now().Add(5 * time.Second)
+	var boomInfo *SessionInfo
+	var aliveInfo *SessionInfo
+	for time.Now().Before(deadline) {
+		sessions, err := client.List(ctx)
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		boomInfo, aliveInfo = nil, nil
+		for i := range sessions {
+			if sessions[i].Name == "boom" {
+				boomInfo = &sessions[i]
+			} else if sessions[i].Name == "alive" {
+				aliveInfo = &sessions[i]
+			}
+		}
+		if boomInfo != nil && boomInfo.PaneDead {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if boomInfo == nil {
+		t.Fatalf("expected kept session 'boom' to remain listed after exit")
+	}
+	if !boomInfo.PaneDead || boomInfo.ExitCode == nil || *boomInfo.ExitCode != 7 {
+		t.Fatalf("expected boom to report PaneDead=true ExitCode=7, got PaneDead=%v ExitCode=%v", boomInfo.PaneDead, boomInfo.ExitCode)
+	}
+	if aliveInfo == nil || aliveInfo.PaneDead || aliveInfo.ExitCode != nil {
+		t.Fatalf("expected alive session to omit dead/exit state, got %+v", aliveInfo)
+	}
+
+	// Verify final screen still contains "boom".
+	capRes, err := client.Capture(ctx, CaptureOptions{Session: "boom"})
+	if err != nil {
+		t.Fatalf("Capture dead kept session failed: %v", err)
+	}
+	if !strings.Contains(capRes.Text, "boom") {
+		t.Fatalf("expected captured text to contain 'boom', got %q", capRes.Text)
+	}
+
+	// Verify Kill removes the dead session cleanly.
+	if err := client.Kill(ctx, "boom"); err != nil {
+		t.Fatalf("Kill dead session failed: %v", err)
+	}
+	if client.HasSession(ctx, "boom") {
+		t.Fatalf("expected dead session 'boom' to be removed after Kill")
+	}
+}

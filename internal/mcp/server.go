@@ -148,6 +148,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Rows        int    `json:"rows"`
 			Command     string `json:"command"`
 			WorkDir     string `json:"workdir"`
+			Keep        bool   `json:"keep"`
 			Sandbox     *bool  `json:"sandbox"`
 			Containment string `json:"containment"`
 			Engine      string `json:"engine"`
@@ -192,6 +193,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Rows:          rows,
 			WorkDir:       wd,
 			Command:       cmdSlice,
+			Keep:          args.Keep,
 			SandboxPolicy: policy,
 		})
 		if err != nil {
@@ -338,7 +340,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil && res == nil {
 			return errorToolResult(err)
 		}
-		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err)
 
 	case "taimux_mouse":
 		var args struct {
@@ -393,7 +395,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil && res == nil {
 			return errorToolResult(err)
 		}
-		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err)
 
 	case "taimux_wait":
 		var args struct {
@@ -432,7 +434,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil && res == nil {
 			return errorToolResult(err)
 		}
-		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err)
 
 	case "taimux_capture":
 		var args struct {
@@ -472,7 +474,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil && res == nil {
 			return errorToolResult(err)
 		}
-		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err != nil)
+		return s.buildCaptureToolResult(res, args.Screenshot, args.Ruler, args.Region, args.Scale, err)
 
 	default:
 		return errorToolResult(fmt.Errorf("unknown tool %q", name))
@@ -488,7 +490,7 @@ func marshalJSONNoHTML(v any) []byte {
 	return []byte(strings.TrimRight(buf.String(), "\n"))
 }
 
-func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreenshot bool, ruler bool, regionSpec string, scale float64, isErr bool) CallToolResult {
+func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreenshot bool, ruler bool, regionSpec string, scale float64, callErr error) CallToolResult {
 	var pngBytes []byte
 	if includeScreenshot && res != nil {
 		if err := app.ValidateScreenshot(regionSpec, scale, s.Config.Screenshot.FontSize, res.Cols, res.Rows, s.Config.Screenshot.Ruler || ruler); err != nil {
@@ -543,10 +545,19 @@ func (s *Server) buildCaptureToolResult(res *tmux.CaptureResult, includeScreensh
 			MimeType: "image/png",
 		})
 	}
+	if callErr != nil {
+		var appErr *app.Error
+		if errors.As(callErr, &appErr) {
+			blocks = append(blocks, ContentBlock{
+				Type: "text",
+				Text: string(marshalJSONNoHTML(appErr)),
+			})
+		}
+	}
 
 	return CallToolResult{
 		Content: blocks,
-		IsError: isErr,
+		IsError: callErr != nil,
 	}
 }
 
@@ -593,6 +604,7 @@ func ToolDefinitions() []ToolDefinition {
 					"rows":        map[string]any{"type": "integer", "description": "Viewport height in rows (default 36)"},
 					"command":     map[string]any{"type": "string", "description": "Optional initial command to run"},
 					"workdir":     map[string]any{"type": "string", "description": "Optional working directory"},
+					"keep":        map[string]any{"type": "boolean", "description": "Keep pane open after foreground process exits (tmux remain-on-exit) so final screen and exit code remain inspectable"},
 					"sandbox":     map[string]any{"type": "boolean", "description": "Override sandboxing enabled state for this session"},
 					"containment": map[string]any{"type": "string", "enum": []string{"native", "full"}, "description": "Session containment mode (native default, or full container-backed containment requiring sandbox: true)"},
 					"engine":      map[string]any{"type": "string", "enum": []string{"auto", "podman", "docker"}, "description": "Container engine selector for full containment (auto, podman, docker)"},

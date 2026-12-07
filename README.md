@@ -31,7 +31,10 @@ taimux doctor
 # Start a new isolated session with locked manual viewport dimensions (120x36 default)
 taimux start dev --cols 120 --rows 36
 
-# List active sessions (text table or JSON)
+# Keep the pane open after the foreground command exits (remain-on-exit) so the final screen and exit code stay inspectable
+taimux start app --keep --cmd "my-tui-app"
+
+# List active sessions (text table shows running / exited (N) status; JSON includes pane_dead and exit_code)
 taimux ls
 taimux ls --format json
 
@@ -77,6 +80,10 @@ taimux capture dev
 taimux capture dev --scrollback 100 --styles --format json
 taimux capture dev --screenshot /tmp/dev.png --ruler
 taimux capture dev --screenshot /tmp/dialog.png --region 10,5,40,12 --scale 2
+
+# Capture a kept dead pane's final screen without wait flags (reports pane_dead/exit_code in JSON or [session "..." ended (exit N)] in text).
+# Mutations (send/click/scroll) and waits (wait/capture --settle/--wait-for) against an exited pane or recorded ended session fail immediately with code "session_ended".
+taimux capture app --format json
 
 # Bounded incremental captures (64 KiB default page, 1 MiB max; continuations read the original snapshot)
 taimux capture dev --scrollback 500 --max-bytes 4096 --format json
@@ -244,7 +251,7 @@ Standalone HTML exports embed frames and timeline data as HTML-escaped JSON rend
 
 | Tool Name | Required Args | Optional Args | Description |
 | :--- | :--- | :--- | :--- |
-| `taimux_start` | `name` | `cols`, `rows`, `command`, `workdir`, `sandbox`, `containment`, `engine`, `image` | Starts an isolated session with `window-size manual` (`containment`: `native` default or `full`). |
+| `taimux_start` | `name` | `cols`, `rows`, `command`, `workdir`, `keep`, `sandbox`, `containment`, `engine`, `image` | Starts an isolated session with `window-size manual` (`keep: true` enables `remain-on-exit`; `containment`: `native` default or `full`). |
 | `taimux_list` | *(none)* | *(none)* | Lists active sessions on the isolated `taimux` socket. |
 | `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions. |
 | `taimux_exec` | `name`, `command` | `timeout_ms`, `kill_on_timeout` | Runs a shell command synchronously and returns isolated output + exit code. |

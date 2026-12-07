@@ -26,6 +26,8 @@ type SessionInfo struct {
 	PolicyVersion     int       `json:"policy_version,omitempty"`
 	RecordingRunID    string    `json:"recording_run_id,omitempty"`
 	RecordingDir      string    `json:"recording_dir,omitempty"`
+	PaneDead          bool      `json:"pane_dead,omitempty"`
+	ExitCode          *int      `json:"exit_code,omitempty"`
 }
 
 // StartOptions configures a new taimux session.
@@ -35,6 +37,7 @@ type StartOptions struct {
 	Rows          int
 	WorkDir       string
 	Command       []string
+	Keep          bool
 	SandboxPolicy sandbox.Policy
 }
 
@@ -110,6 +113,12 @@ func (c *Client) startPane(ctx context.Context, opts StartOptions) (*SessionInfo
 		args = append(args, "-c", opts.WorkDir)
 	}
 	args = append(args, cmdToRun...)
+	if opts.Keep {
+		args = append(args,
+			";", "set-option", "-w", "-t", "="+name+":", "remain-on-exit", "on",
+			";", "set-option", "-w", "-t", "="+name+":", "remain-on-exit-format", "",
+		)
+	}
 
 	if _, stderr, err := c.run(ctx, true, args...); err != nil {
 		return nil, fmt.Errorf("tmux new-session failed: %w (%s)", err, strings.TrimSpace(stderr))
@@ -155,7 +164,16 @@ func (c *Client) startPane(ctx context.Context, opts StartOptions) (*SessionInfo
 // List returns all active sessions on the isolated taimux socket.
 func (c *Client) listRaw(ctx context.Context) ([]SessionInfo, error) {
 	sep := metadataSeparator()
-	format := strings.Join([]string{"#{session_name}", "#{window_width}", "#{window_height}", "#{pane_current_command}", "#{session_created}", "#{@taimux_watch_source}"}, sep)
+	format := strings.Join([]string{
+		"#{session_name}",
+		"#{window_width}",
+		"#{window_height}",
+		"#{pane_current_command}",
+		"#{session_created}",
+		"#{@taimux_watch_source}",
+		"#{pane_dead}",
+		"#{pane_dead_status}",
+	}, sep)
 	stdout, stderr, err := c.run(ctx, false, "list-sessions", "-F", format)
 	if err != nil {
 		if isNoServerError(stderr) {
@@ -181,15 +199,37 @@ func (c *Client) listRaw(ctx context.Context) ([]SessionInfo, error) {
 		if createdSec > 0 {
 			createdAt = time.Unix(createdSec, 0).UTC()
 		}
+		var paneDead bool
+		var exitCode *int
+		if len(parts) >= 8 {
+			paneDead, exitCode = parsePaneDead(parts[6], parts[7])
+		}
 		result = append(result, SessionInfo{
 			Name:              parts[0],
 			Cols:              cols,
 			Rows:              rows,
 			ForegroundCommand: parts[3],
 			CreatedAt:         createdAt,
+			PaneDead:          paneDead,
+			ExitCode:          exitCode,
 		})
 	}
 	return result, nil
+}
+
+func parsePaneDead(deadStr, statusStr string) (bool, *int) {
+	if strings.TrimSpace(deadStr) != "1" {
+		return false, nil
+	}
+	s := strings.TrimSpace(statusStr)
+	if s == "" {
+		return true, nil
+	}
+	code, err := strconv.Atoi(s)
+	if err != nil {
+		return true, nil
+	}
+	return true, &code
 }
 
 // Kill terminates a single named session on the isolated socket.

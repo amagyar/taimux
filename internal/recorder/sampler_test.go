@@ -164,3 +164,74 @@ func TestStartBackgroundSamplerForRunDetachesWithSetsid(t *testing.T) {
 		t.Fatalf("expected detached daemon pid=%d to have exited, got Kill(0) err=%v", pid, err)
 	}
 }
+
+func TestSamplerLogsSessionExitOnDeadKeptPane(t *testing.T) {
+	root := t.TempDir()
+	rec, err := InitRun(root, InitOptions{
+		Namespace:  "test-ns",
+		SessionID:  "$3",
+		Session:    "kept",
+		Cols:       40,
+		Rows:       10,
+		IntervalMs: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exitCode := 7
+	var calls atomic.Int32
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	err = RunSampler(ctx, SamplerOptions{
+		Recorder:   rec,
+		Session:    "kept",
+		SessionID:  "$3",
+		Interval:   10 * time.Millisecond,
+		Screenshot: config.Default().Screenshot,
+		SnapshotFunc: func(_ context.Context) (*tmux.CaptureResult, error) {
+			n := calls.Add(1)
+			if n == 1 {
+				return &tmux.CaptureResult{
+					Session:       "kept",
+					Cols:          40,
+					Rows:          10,
+					CursorVisible: true,
+					ANSI:          "running",
+					Text:          "running",
+				}, nil
+			}
+			return &tmux.CaptureResult{
+				Session:       "kept",
+				Cols:          40,
+				Rows:          10,
+				CursorVisible: false,
+				ANSI:          "boom",
+				Text:          "boom",
+				PaneDead:      true,
+				ExitCode:      &exitCode,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunSampler returned error: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected sampler to stop immediately after dead pane, got %d calls", calls.Load())
+	}
+	events, err := rec.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) < 2 {
+		t.Fatalf("expected frame and session_exit events, got %+v", events)
+	}
+	last := events[len(events)-1]
+	if last.Type != "session_exit" {
+		t.Fatalf("expected last event to be session_exit, got %+v", last)
+	}
+	if last.ExitCode == nil || *last.ExitCode != 7 {
+		t.Fatalf("expected session_exit ExitCode=7, got %+v", last.ExitCode)
+	}
+}

@@ -311,6 +311,12 @@ func (r *Recorder) RecordEvent(opts EventOptions) (*Event, error) {
 // RecordExitIfNeeded appends a single session_exit event if the last committed event
 // is not already "kill" or "session_exit", using the run lock so concurrent exits never duplicate.
 func (r *Recorder) RecordExitIfNeeded(shotCfg config.ScreenshotConfig) (*Event, error) {
+	return r.RecordExitWithCodeIfNeeded(shotCfg, nil)
+}
+
+// RecordExitWithCodeIfNeeded appends a single session_exit event with an optional exit code
+// if the last committed event is not already "kill" or "session_exit".
+func (r *Recorder) RecordExitWithCodeIfNeeded(shotCfg config.ScreenshotConfig, exitCode *int) (*Event, error) {
 	if r == nil || r.readOnly {
 		return nil, nil
 	}
@@ -337,9 +343,14 @@ func (r *Recorder) RecordExitIfNeeded(shotCfg config.ScreenshotConfig) (*Event, 
 	if alreadyEnded {
 		return nil, nil
 	}
+	summary := "session ended"
+	if exitCode != nil {
+		summary = fmt.Sprintf("session ended (exit %d)", *exitCode)
+	}
 	return r.RecordEvent(EventOptions{
 		Type:       "session_exit",
-		Summary:    "session ended",
+		Summary:    summary,
+		ExitCode:   exitCode,
 		Screenshot: shotCfg,
 	})
 }

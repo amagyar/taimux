@@ -41,6 +41,13 @@ func applicationError(err error) error {
 	if errors.As(err, &existing) {
 		return existing
 	}
+	var ended *tmux.SessionEndedError
+	if errors.As(err, &ended) {
+		return &Error{Code: "session_ended", Message: ended.Error(), Cause: err}
+	}
+	if errors.Is(err, tmux.ErrSessionEnded) {
+		return &Error{Code: "session_ended", Message: err.Error(), Cause: err}
+	}
 	code := "session_unavailable"
 	if strings.Contains(err.Error(), "does not exist") || strings.Contains(err.Error(), "no session named") {
 		code = "session_not_found"
@@ -297,17 +304,23 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
 	if err != nil {
-		return nil, applicationError(err)
+		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
 	info, err := bound.Session(ctx, opts.Session)
 	if err != nil {
-		return nil, err
+		return nil, s.sessionEndedFallback(opts.Session, err)
+	}
+	if info.PaneDead {
+		return nil, applicationError(&tmux.SessionEndedError{Session: opts.Session, ExitCode: info.ExitCode})
 	}
 	var reply mutationReply
 	if err = s.rpc(ctx, info, "send", opts, &reply); err != nil {
 		return nil, err
 	}
 	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+		err = applicationError(err)
+	}
 	if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
 		recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
 			Type:     "send",
@@ -340,11 +353,14 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
 	if err != nil {
-		return nil, applicationError(err)
+		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
 	info, err := bound.Session(ctx, opts.Session)
 	if err != nil {
-		return nil, err
+		return nil, s.sessionEndedFallback(opts.Session, err)
+	}
+	if info.PaneDead {
+		return nil, applicationError(&tmux.SessionEndedError{Session: opts.Session, ExitCode: info.ExitCode})
 	}
 	if err := tmux.ValidateMouseBounds(opts, info.Cols, info.Rows); err != nil {
 		return nil, invalid("mouse", err.Error())
@@ -354,6 +370,9 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 		return nil, err
 	}
 	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+		err = applicationError(err)
+	}
 	if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
 		evType, summary := formatMouseEvent(opts)
 		recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
@@ -387,13 +406,16 @@ func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.Captur
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
 	if err != nil {
-		return nil, applicationError(err)
+		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
 	info, err := bound.Session(ctx, opts.Session)
 	if err != nil {
-		return nil, applicationError(err)
+		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
 	result, err := bound.Wait(ctx, opts)
+	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+		err = applicationError(err)
+	}
 	if result != nil {
 		if hookErr := s.observed(info.ID, "wait"); hookErr != nil && err == nil {
 			err = hookErr
@@ -430,13 +452,16 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
 	if err != nil {
-		return nil, applicationError(err)
+		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
 	info, err := bound.Session(ctx, opts.Session)
 	if err != nil {
-		return nil, applicationError(err)
+		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
 	result, err := bound.Capture(ctx, opts)
+	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+		err = applicationError(err)
+	}
 	if result != nil {
 		if hookErr := s.observed(info.ID, "capture"); hookErr != nil && err == nil {
 			err = hookErr

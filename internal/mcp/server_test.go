@@ -208,3 +208,134 @@ func TestMCPToolsCallWithScreenshot(t *testing.T) {
 		t.Fatalf("unexpected taimux_mouse image block: %+v", mouseRes.Content[1])
 	}
 }
+
+func TestMCPKeepAndSessionEnded(t *testing.T) {
+	socket := fmt.Sprintf("taimux-mcp-keep-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+
+	srv := NewServer(config.Default(), client)
+
+	startResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`1`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_start","arguments":{"name":"keptmcp","cols":80,"rows":12,"command":"echo MCP_BOOM; exit 5","keep":true}}`),
+	})
+	startRes, ok := startResp.Result.(CallToolResult)
+	if !ok || startRes.IsError {
+		t.Fatalf("taimux_start keep failed: %+v", startResp)
+	}
+
+	var capParsed tmux.CaptureResult
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		capResp := srv.HandleRequest(ctx, Request{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage(`2`),
+			Method:  "tools/call",
+			Params:  json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"keptmcp"}}`),
+		})
+		capRes, ok := capResp.Result.(CallToolResult)
+		if !ok || capRes.IsError || len(capRes.Content) == 0 {
+			t.Fatalf("taimux_capture failed: %+v", capResp)
+		}
+		if err := json.Unmarshal([]byte(capRes.Content[0].Text), &capParsed); err != nil {
+			t.Fatalf("unmarshal capture result: %v (%s)", err, capRes.Content[0].Text)
+		}
+		if capParsed.PaneDead {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !capParsed.PaneDead || capParsed.ExitCode == nil || *capParsed.ExitCode != 5 || !strings.Contains(capParsed.Text, "MCP_BOOM") {
+		t.Fatalf("expected taimux_capture to return pane_dead=true, exit_code=5, MCP_BOOM, got: %+v", capParsed)
+	}
+
+	listResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`3`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_list","arguments":{}}`),
+	})
+	listRes, ok := listResp.Result.(CallToolResult)
+	if !ok || listRes.IsError || len(listRes.Content) == 0 {
+		t.Fatalf("taimux_list failed: %+v", listResp)
+	}
+	var listed []tmux.SessionInfo
+	if err := json.Unmarshal([]byte(listRes.Content[0].Text), &listed); err != nil {
+		t.Fatalf("unmarshal list result: %v", err)
+	}
+	if len(listed) != 1 || !listed[0].PaneDead || listed[0].ExitCode == nil || *listed[0].ExitCode != 5 {
+		t.Fatalf("expected taimux_list to include pane_dead and exit_code 5, got: %+v", listed)
+	}
+
+	sendResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`4`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_send","arguments":{"name":"keptmcp","text":"hi","enter":true}}`),
+	})
+	sendRes, ok := sendResp.Result.(CallToolResult)
+	if !ok || !sendRes.IsError || len(sendRes.Content) == 0 {
+		t.Fatalf("expected taimux_send on dead pane to return IsError=true, got: %+v", sendResp)
+	}
+	var sendErrObj struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(sendRes.Content[0].Text), &sendErrObj); err != nil {
+		t.Fatalf("unmarshal send error: %v (%s)", err, sendRes.Content[0].Text)
+	}
+	if sendErrObj.Code != "session_ended" || !strings.Contains(sendErrObj.Message, "exit 5") {
+		t.Fatalf("expected session_ended (exit 5) from taimux_send, got: %+v", sendErrObj)
+	}
+
+	// Mid-wait pane exit on taimux_wait aborts promptly and returns both final capture and session_ended error block.
+	midStartResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`5`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_start","arguments":{"name":"midmcp","cols":80,"rows":12,"command":"echo MCP_WAIT_START; sleep 0.25; echo MCP_WAIT_CRASH; exit 11","keep":true}}`),
+	})
+	if midStartRes, ok := midStartResp.Result.(CallToolResult); !ok || midStartRes.IsError {
+		t.Fatalf("taimux_start midmcp failed: %+v", midStartResp)
+	}
+	waitStarted := time.Now()
+	waitResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`6`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_wait","arguments":{"name":"midmcp","settle_ms":5000,"timeout_ms":15000}}`),
+	})
+	if elapsed := time.Since(waitStarted); elapsed > 4*time.Second {
+		t.Fatalf("expected taimux_wait to abort promptly on pane exit, took %s", elapsed)
+	}
+	waitRes, ok := waitResp.Result.(CallToolResult)
+	if !ok || !waitRes.IsError || len(waitRes.Content) < 2 {
+		t.Fatalf("expected IsError=true with capture + session_ended blocks from taimux_wait, got: %+v", waitResp)
+	}
+	var waitCap tmux.CaptureResult
+	if err := json.Unmarshal([]byte(waitRes.Content[0].Text), &waitCap); err != nil {
+		t.Fatalf("unmarshal wait capture block: %v (%s)", err, waitRes.Content[0].Text)
+	}
+	if !waitCap.PaneDead || waitCap.ExitCode == nil || *waitCap.ExitCode != 11 || !strings.Contains(waitCap.Text, "MCP_WAIT_CRASH") {
+		t.Fatalf("unexpected wait capture block: %+v", waitCap)
+	}
+	var waitErrObj struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(waitRes.Content[1].Text), &waitErrObj); err != nil {
+		t.Fatalf("unmarshal wait error block: %v (%s)", err, waitRes.Content[1].Text)
+	}
+	if waitErrObj.Code != "session_ended" || !strings.Contains(waitErrObj.Message, "exit 11") {
+		t.Fatalf("expected session_ended (exit 11) in wait error block, got: %+v", waitErrObj)
+	}
+}

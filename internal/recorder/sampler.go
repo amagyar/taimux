@@ -91,6 +91,10 @@ func RunSampler(ctx context.Context, opts SamplerOptions) error {
 				return true, nil
 			}
 			_, _ = opts.Recorder.RecordSnapshot("frame", "screen update", nil, 0, snap, shotCfg)
+			if snap != nil && snap.PaneDead {
+				recordSessionExitWithCodeIfNeeded(opts.Recorder, shotCfg, snap.ExitCode)
+				return false, nil
+			}
 			return true, nil
 		}
 
@@ -128,6 +132,10 @@ func RunSampler(ctx context.Context, opts SamplerOptions) error {
 			return false, nil
 		}
 		_, _ = opts.Recorder.RecordSnapshot("frame", "screen update", nil, 0, snap, shotCfg)
+		if snap != nil && snap.PaneDead {
+			recordSessionExitWithCodeIfNeeded(opts.Recorder, shotCfg, snap.ExitCode)
+			return false, nil
+		}
 		return true, nil
 	}
 
@@ -157,10 +165,14 @@ func RunSampler(ctx context.Context, opts SamplerOptions) error {
 }
 
 func recordSessionExitIfNeeded(rec *Recorder, shotCfg config.ScreenshotConfig) {
+	recordSessionExitWithCodeIfNeeded(rec, shotCfg, nil)
+}
+
+func recordSessionExitWithCodeIfNeeded(rec *Recorder, shotCfg config.ScreenshotConfig, exitCode *int) {
 	if rec == nil {
 		return
 	}
-	_, _ = rec.RecordExitIfNeeded(shotCfg)
+	_, _ = rec.RecordExitWithCodeIfNeeded(shotCfg, exitCode)
 }
 
 func startInProcessSampler(recDir string, opts SamplerOptions) *samplerHandle {

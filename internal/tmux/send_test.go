@@ -207,3 +207,155 @@ func TestWaitForNewNonBlankSettleScrollbackStylesAndWait(t *testing.T) {
 }
 
 func literalText(text string) *string { return &text }
+
+func TestDeadPaneCaptureSendMouseAndWait(t *testing.T) {
+	requireUnixSocket(t)
+	socket := fmt.Sprintf("taimux-dead-%d", time.Now().UnixNano())
+	client, err := NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+
+	// 1. Alive pane reports PaneDead=false, ExitCode=nil.
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "alive",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	}); err != nil {
+		t.Fatalf("Start alive failed: %v", err)
+	}
+	aliveSnap, err := client.Capture(ctx, CaptureOptions{Session: "alive"})
+	if err != nil {
+		t.Fatalf("Capture alive failed: %v", err)
+	}
+	if aliveSnap.PaneDead || aliveSnap.ExitCode != nil {
+		t.Fatalf("expected alive pane to have PaneDead=false ExitCode=nil, got PaneDead=%v ExitCode=%v", aliveSnap.PaneDead, aliveSnap.ExitCode)
+	}
+
+	// 2. Exited pane with exit code 0 reports PaneDead=true, ExitCode=0.
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "zero",
+		Cols:    80,
+		Rows:    24,
+		Keep:    true,
+		Command: []string{"/bin/sh", "-c", "echo done_ok; exit 0"},
+	}); err != nil {
+		t.Fatalf("Start zero failed: %v", err)
+	}
+	var zeroSnap *CaptureResult
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := client.Capture(ctx, CaptureOptions{Session: "zero"})
+		if err != nil {
+			t.Fatalf("Capture zero failed: %v", err)
+		}
+		if snap.PaneDead {
+			zeroSnap = snap
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if zeroSnap == nil || !zeroSnap.PaneDead || zeroSnap.ExitCode == nil || *zeroSnap.ExitCode != 0 {
+		t.Fatalf("expected zero pane dead with exit 0, got %+v", zeroSnap)
+	}
+	if !strings.Contains(zeroSnap.Text, "done_ok") {
+		t.Fatalf("expected zero pane text to contain done_ok, got %q", zeroSnap.Text)
+	}
+
+	// 3. Exited pane with non-zero exit code 2: Capture succeeds with metadata; Send & Mouse fail immediately.
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "fail2",
+		Cols:    80,
+		Rows:    24,
+		Keep:    true,
+		Command: []string{"/bin/sh", "-c", "echo fatal_err; exit 2"},
+	}); err != nil {
+		t.Fatalf("Start fail2 failed: %v", err)
+	}
+	var failSnap *CaptureResult
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := client.Capture(ctx, CaptureOptions{Session: "fail2"})
+		if err != nil {
+			t.Fatalf("Capture fail2 failed: %v", err)
+		}
+		if snap.PaneDead {
+			failSnap = snap
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if failSnap == nil || !failSnap.PaneDead || failSnap.ExitCode == nil || *failSnap.ExitCode != 2 {
+		t.Fatalf("expected fail2 pane dead with exit 2, got %+v", failSnap)
+	}
+	if !strings.Contains(failSnap.Text, "fatal_err") {
+		t.Fatalf("expected fail2 pane text to contain fatal_err, got %q", failSnap.Text)
+	}
+
+	// Send fails immediately with ErrSessionEnded.
+	_, sendErr := client.Send(ctx, SendOptions{Session: "fail2", Text: literalText("hi"), Enter: true})
+	if !errors.Is(sendErr, ErrSessionEnded) {
+		t.Fatalf("expected ErrSessionEnded from Send on dead pane, got %v", sendErr)
+	}
+	if !strings.Contains(sendErr.Error(), `session "fail2" ended (exit 2)`) {
+		t.Fatalf("unexpected Send error message: %v", sendErr)
+	}
+
+	// Mouse click and scroll fail immediately with ErrSessionEnded.
+	_, clickErr := client.Mouse(ctx, MouseOptions{Session: "fail2", Action: MouseActionClick, Col: 1, Row: 1})
+	if !errors.Is(clickErr, ErrSessionEnded) {
+		t.Fatalf("expected ErrSessionEnded from Mouse click on dead pane, got %v", clickErr)
+	}
+	_, scrollErr := client.Mouse(ctx, MouseOptions{Session: "fail2", Action: MouseActionScroll, Col: 1, Row: 1, ScrollDirection: ScrollDown})
+	if !errors.Is(scrollErr, ErrSessionEnded) {
+		t.Fatalf("expected ErrSessionEnded from Mouse scroll on dead pane, got %v", scrollErr)
+	}
+
+	// 4. Mid-wait exit aborts immediately instead of waiting for timeout, returning final screen + ErrSessionEnded.
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "midwait",
+		Cols:    80,
+		Rows:    24,
+		Keep:    true,
+		Command: []string{"/bin/sh", "-c", "echo booting; sleep 0.3; echo crashed; exit 42"},
+	}); err != nil {
+		t.Fatalf("Start midwait failed: %v", err)
+	}
+	startWait := time.Now()
+	waitSnap, waitErr := client.Wait(ctx, WaitOptions{
+		Session: "midwait",
+		Settle:  5 * time.Second,
+		Timeout: 15 * time.Second,
+	})
+	elapsed := time.Since(startWait)
+	if !errors.Is(waitErr, ErrSessionEnded) {
+		t.Fatalf("expected ErrSessionEnded from Wait when pane dies mid-wait, got %v", waitErr)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("expected Wait to abort promptly on pane death, took %s", elapsed)
+	}
+	if !strings.Contains(waitErr.Error(), `session "midwait" ended (exit 42)`) {
+		t.Fatalf("unexpected Wait error message: %v", waitErr)
+	}
+	if waitSnap == nil || !strings.Contains(waitSnap.Text, "crashed") {
+		t.Fatalf("expected Wait to return final screen containing 'crashed', got %+v", waitSnap)
+	}
+
+	// Capture with --wait-for on already-dead pane also aborts immediately with ErrSessionEnded + final screen.
+	capWaitSnap, capWaitErr := client.Capture(ctx, CaptureOptions{
+		Session: "midwait",
+		WaitFor: "never_gonna_appear",
+		Timeout: 15 * time.Second,
+	})
+	if !errors.Is(capWaitErr, ErrSessionEnded) {
+		t.Fatalf("expected ErrSessionEnded from Capture --wait-for on dead pane, got %v", capWaitErr)
+	}
+	if capWaitSnap == nil || !strings.Contains(capWaitSnap.Text, "crashed") {
+		t.Fatalf("expected Capture --wait-for to return final screen, got %+v", capWaitSnap)
+	}
+}

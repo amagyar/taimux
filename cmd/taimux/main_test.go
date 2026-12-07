@@ -517,3 +517,70 @@ func TestCLIWaitStylesScrollbackRegionScaleAndScreenshotPath(t *testing.T) {
 		t.Fatalf("expected text output to report saved screenshot path %s, got:\n%s", shotPath, capText)
 	}
 }
+
+func TestCLIKeepAndSessionEndedVisibility(t *testing.T) {
+	socket := fmt.Sprintf("taimux-cli-keep-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	if _, stderr, err := executeCLI(
+		"--socket", socket,
+		"start", "deadcli",
+		"--keep",
+		"--cols", "80", "--rows", "12",
+		"--cmd", "echo CLI_BOOM; exit 7",
+	); err != nil {
+		t.Fatalf("start --keep failed: %v (%s)", err, stderr)
+	}
+
+	// Wait until ls --format json reports pane_dead: true.
+	var lsJSON string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		out, _, err := executeCLI("--socket", socket, "ls", "--format", "json")
+		if err != nil {
+			t.Fatalf("ls --format json failed: %v", err)
+		}
+		if strings.Contains(out, `"pane_dead": true`) {
+			lsJSON = out
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(lsJSON, `"pane_dead": true`) || !strings.Contains(lsJSON, `"exit_code": 7`) {
+		t.Fatalf("expected ls JSON to contain pane_dead and exit_code 7, got:\n%s", lsJSON)
+	}
+
+	lsText, _, err := executeCLI("--socket", socket, "ls")
+	if err != nil {
+		t.Fatalf("ls text failed: %v", err)
+	}
+	if !strings.Contains(lsText, "exited (7)") {
+		t.Fatalf("expected ls text to show 'exited (7)', got:\n%s", lsText)
+	}
+
+	capText, _, err := executeCLI("--socket", socket, "capture", "deadcli")
+	if err != nil {
+		t.Fatalf("capture text on dead --keep session failed: %v", err)
+	}
+	if !strings.Contains(capText, "CLI_BOOM") || !strings.Contains(capText, `[session "deadcli" ended (exit 7)]`) {
+		t.Fatalf("expected capture text to include CLI_BOOM and ended notice, got:\n%s", capText)
+	}
+
+	capJSON, _, err := executeCLI("--socket", socket, "capture", "deadcli", "--format", "json")
+	if err != nil {
+		t.Fatalf("capture json on dead --keep session failed: %v", err)
+	}
+	if !strings.Contains(capJSON, `"pane_dead": true`) || !strings.Contains(capJSON, `"exit_code": 7`) {
+		t.Fatalf("expected capture JSON to include pane_dead and exit_code 7, got:\n%s", capJSON)
+	}
+
+	sendOut, _, sendErr := executeCLI("--socket", socket, "send", "deadcli", "--text", "hi", "--enter", "--format", "json")
+	if sendErr == nil {
+		t.Fatalf("expected send on dead pane to fail")
+	}
+	if !strings.Contains(sendOut, `"code":"session_ended"`) || !strings.Contains(sendOut, `exit 7`) {
+		t.Fatalf("expected JSON session_ended error from send, got stdout=%q err=%v", sendOut, sendErr)
+	}
+}

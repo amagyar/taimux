@@ -72,6 +72,8 @@ type CaptureResult struct {
 	ScreenshotWidth   int                `json:"screenshot_width,omitempty"`
 	ScreenshotHeight  int                `json:"screenshot_height,omitempty"`
 	RecordingError    string             `json:"recording_error,omitempty"`
+	PaneDead          bool               `json:"pane_dead,omitempty"`
+	ExitCode          *int               `json:"exit_code,omitempty"`
 
 	// Viewport/history & bounded pagination metadata:
 	ViewportStartRow int    `json:"viewport_start_row,omitempty"`
@@ -87,6 +89,24 @@ type CaptureResult struct {
 
 // ErrWaitTimeout is returned when --settle or --wait-for exceeds --timeout.
 var ErrWaitTimeout = errors.New("timed out waiting for terminal viewport condition")
+
+// ErrSessionEnded is the sentinel error returned when an operation targets a dead pane or ended session.
+var ErrSessionEnded = errors.New("session ended")
+
+// SessionEndedError provides structured exit details for an ended session/pane.
+type SessionEndedError struct {
+	Session  string
+	ExitCode *int
+}
+
+func (e *SessionEndedError) Error() string {
+	if e.ExitCode != nil {
+		return fmt.Sprintf("session %q ended (exit %d)", e.Session, *e.ExitCode)
+	}
+	return fmt.Sprintf("session %q ended", e.Session)
+}
+
+func (e *SessionEndedError) Unwrap() error { return ErrSessionEnded }
 
 // Send dispatches keystrokes to the target session's active pane and optionally waits
 // for the viewport to settle (--settle) or match a regular expression (--wait-for / --wait-for-new).
@@ -104,6 +124,9 @@ func (c *Client) Send(ctx context.Context, opts SendOptions) (*CaptureResult, er
 	}
 	if !c.HasSession(ctx, session) {
 		return nil, fmt.Errorf("session %q does not exist", session)
+	}
+	if meta, err := c.queryPaneMetadata(ctx, "="+session+":"); err == nil && meta.paneDead {
+		return nil, &SessionEndedError{Session: session, ExitCode: meta.exitCode}
 	}
 
 	var baselineText *string
@@ -172,14 +195,33 @@ func (c *Client) Wait(ctx context.Context, opts WaitOptions) (*CaptureResult, er
 	}
 
 	if opts.For > 0 {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(opts.For):
+		deadline := time.Now().Add(opts.For)
+		for {
+			if meta, err := c.queryPaneMetadata(ctx, "="+session+":"); err == nil {
+				if meta.paneDead {
+					snap, _ := c.captureSnapshot(ctx, session, true, opts.Scrollback, opts.Styles)
+					return snap, &SessionEndedError{Session: session, ExitCode: meta.exitCode}
+				}
+			} else if !c.HasSession(ctx, session) {
+				return nil, &SessionEndedError{Session: session}
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			sleepFor := 50 * time.Millisecond
+			if remaining < sleepFor {
+				sleepFor = remaining
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(sleepFor):
+			}
 		}
 	}
 
-	return c.Capture(ctx, CaptureOptions{
+	res, err := c.Capture(ctx, CaptureOptions{
 		Session:      session,
 		IncludeANSI:  true,
 		Settle:       opts.Settle,
@@ -190,6 +232,10 @@ func (c *Client) Wait(ctx context.Context, opts WaitOptions) (*CaptureResult, er
 		Scrollback:   opts.Scrollback,
 		Styles:       opts.Styles,
 	})
+	if err == nil && res != nil && res.PaneDead {
+		return res, &SessionEndedError{Session: session, ExitCode: res.ExitCode}
+	}
+	return res, err
 }
 
 // Capture inspects the current visible viewport of a session, optionally waiting for
@@ -263,9 +309,20 @@ func (c *Client) Capture(ctx context.Context, opts CaptureOptions) (*CaptureResu
 	for {
 		snap, err := c.captureSnapshot(ctx, session, false, opts.Scrollback, false)
 		if err != nil {
-			return nil, err
+			if !c.HasSession(ctx, session) {
+				return lastSnap, &SessionEndedError{Session: session}
+			}
+			return lastSnap, err
 		}
 		lastSnap = snap
+		if snap.PaneDead {
+			if opts.IncludeANSI || opts.Styles {
+				if fullSnap, err := c.captureSnapshot(ctx, session, true, opts.Scrollback, opts.Styles); err == nil {
+					snap = fullSnap
+				}
+			}
+			return snap, &SessionEndedError{Session: session, ExitCode: snap.ExitCode}
+		}
 		digest := fmt.Sprintf("%d:%d:%s", snap.CursorX, snap.CursorY, snap.Text)
 
 		// Do not count settle stability while the viewport is completely blank (e.g. during slow TUI startup).
@@ -336,6 +393,8 @@ type paneMetadata struct {
 	cursorVisible bool
 	fgCmd         string
 	historySize   int
+	paneDead      bool
+	exitCode      *int
 }
 
 func (c *Client) queryPaneMetadata(ctx context.Context, target string) (paneMetadata, error) {
@@ -349,6 +408,8 @@ func (c *Client) queryPaneMetadata(ctx context.Context, target string) (paneMeta
 		"#{cursor_flag}",
 		"#{pane_current_command}",
 		"#{history_size}",
+		"#{pane_dead}",
+		"#{pane_dead_status}",
 	}, sep)
 	metaOut, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", target, metaFormat)
 	if err != nil {
@@ -363,6 +424,11 @@ func (c *Client) queryPaneMetadata(ctx context.Context, target string) (paneMeta
 	cursorX, _ := strconv.Atoi(parts[3])
 	cursorY, _ := strconv.Atoi(parts[4])
 	historySize, _ := strconv.Atoi(parts[7])
+	var paneDead bool
+	var exitCode *int
+	if len(parts) >= 10 {
+		paneDead, exitCode = parsePaneDead(parts[8], parts[9])
+	}
 	return paneMetadata{
 		paneID:        parts[0],
 		cols:          cols,
@@ -372,6 +438,8 @@ func (c *Client) queryPaneMetadata(ctx context.Context, target string) (paneMeta
 		cursorVisible: parts[5] != "0",
 		fgCmd:         parts[6],
 		historySize:   historySize,
+		paneDead:      paneDead,
+		exitCode:      exitCode,
 	}, nil
 }
 
@@ -470,6 +538,8 @@ func (c *Client) captureSnapshot(ctx context.Context, session string, includeANS
 			ANSI:              viewportANSI,
 			Styles:            styleSpans,
 			ViewportStartRow:  actualHistory,
+			PaneDead:          after.paneDead,
+			ExitCode:          after.exitCode,
 		}, nil
 	}
 	return nil, fmt.Errorf("capture failed after %d retries", maxAttempts)

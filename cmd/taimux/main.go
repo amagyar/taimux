@@ -110,6 +110,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 		sandboxDriver      string
 		recordEnable       bool
 		recordDir          string
+		keep               bool
 		format             string
 	)
 
@@ -175,6 +176,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 				Rows:          cfg.Viewport.Rows,
 				WorkDir:       workDir,
 				Command:       sessionCmd,
+				Keep:          keep,
 				SandboxPolicy: policy,
 			})
 			if err != nil {
@@ -202,6 +204,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&sandboxDriver, "sandbox-driver", "", "Native sandbox driver (auto, seatbelt, bwrap, docker, custom, none)")
 	cmd.Flags().BoolVar(&recordEnable, "record", false, "Enable opt-in flight recording (events.jsonl + differential PNG frames)")
 	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
+	cmd.Flags().BoolVar(&keep, "keep", false, "Keep pane open after process exits (remain-on-exit) so final screen and exit code remain inspectable")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -239,8 +242,16 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tMODE\tPROTECTION\tCLEANUP\tCOMMAND\tCREATED")
+			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tSTATUS\tMODE\tPROTECTION\tCLEANUP\tCOMMAND\tCREATED")
 			for _, s := range sessions {
+				status := "running"
+				if s.PaneDead {
+					if s.ExitCode != nil {
+						status = fmt.Sprintf("exited (%d)", *s.ExitCode)
+					} else {
+						status = "exited"
+					}
+				}
 				mode := s.ExecutionMode
 				if mode == "" {
 					mode = "native"
@@ -249,8 +260,8 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 				if scope == "" {
 					scope = "process_tree"
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%s\t%s\t%s\t%s\n",
-					s.Name, s.Cols, s.Rows, mode, s.Protection, scope, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
+				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					s.Name, s.Cols, s.Rows, status, mode, s.Protection, scope, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
 			}
 			return tw.Flush()
 		},
@@ -1036,6 +1047,13 @@ func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format str
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), " omitted_rows=%d omitted_bytes=%d", res.OmittedRows, res.OmittedBytes)
 		}
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "]")
+	}
+	if res.PaneDead {
+		if res.ExitCode != nil {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[session %q ended (exit %d)]\n", res.Session, *res.ExitCode)
+		} else {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[session %q ended]\n", res.Session)
+		}
 	}
 	return nil
 }

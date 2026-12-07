@@ -466,7 +466,7 @@ func (c *controller) dispatch(ctx context.Context, req rpcRequest) (any, error) 
 		opts.Settle, opts.Timeout = 0, 0
 		_, err = c.client.Send(ctx, opts)
 		if err != nil {
-			return nil, err
+			return nil, applicationError(err)
 		}
 		if err = c.publish("send", opts.JobID); err != nil {
 			return nil, err
@@ -502,7 +502,7 @@ func (c *controller) dispatch(ctx context.Context, req rpcRequest) (any, error) 
 		opts.Settle, opts.Timeout = 0, 0
 		_, err = c.client.Mouse(ctx, opts)
 		if err != nil {
-			return nil, err
+			return nil, applicationError(err)
 		}
 		if err = c.publish("mouse", opts.JobID); err != nil {
 			return nil, err
