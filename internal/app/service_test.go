@@ -152,3 +152,36 @@ func TestServiceSessionEndedAndRecordingFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestBusyShellErrorIsCommandNeutral(t *testing.T) {
+	ctx := context.Background()
+	namespace := fmt.Sprintf("taimux-busycopy-%d", time.Now().UnixNano())
+	c, err := tmux.NewClient("", namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := app.New(c)
+	t.Cleanup(func() { _ = service.KillAll(ctx) })
+
+	if _, err := service.Start(ctx, tmux.StartOptions{
+		Name:    "tui",
+		Cols:    80,
+		Rows:    24,
+		WorkDir: t.TempDir(),
+		Command: []string{"/bin/sleep", "30"},
+	}); err != nil {
+		t.Fatalf("Start tui failed: %v", err)
+	}
+
+	_, err = service.Submit(ctx, app.SubmitOptions{Session: "tui", Command: "echo hi"})
+	var appErr *app.Error
+	if !errors.As(err, &appErr) || appErr.Code != "unsupported_shell" {
+		t.Fatalf("expected unsupported_shell error, got %v", err)
+	}
+	if strings.HasPrefix(appErr.Message, "exec ") {
+		t.Fatalf("expected command-neutral message (not starting with 'exec '), got %q", appErr.Message)
+	}
+	if !strings.Contains(appErr.Message, "requires an idle sh/bash/zsh shell") || !strings.Contains(appErr.Message, "foreground:") {
+		t.Fatalf("expected foreground process detail in message, got %q", appErr.Message)
+	}
+}

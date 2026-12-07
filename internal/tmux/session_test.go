@@ -214,3 +214,52 @@ func TestStartKeepRemainOnExitAndListDeadStatus(t *testing.T) {
 		t.Fatalf("expected dead session 'boom' to be removed after Kill")
 	}
 }
+
+func TestClientResizePreservesManualGeometry(t *testing.T) {
+	requireUnixSocket(t)
+	socket := fmt.Sprintf("taimux-resize-%d", time.Now().UnixNano())
+	client, err := NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { _ = client.KillAll(ctx) })
+
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "app",
+		Cols:    100,
+		Rows:    30,
+		Command: []string{"/bin/sh"},
+	}); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	// Reject out-of-bounds dimensions.
+	if _, err := client.Resize(ctx, "app", 0, 24); err == nil {
+		t.Fatalf("expected cols=0 to be rejected")
+	}
+	if _, err := client.Resize(ctx, "app", 80, 999); err == nil {
+		t.Fatalf("expected rows=999 to be rejected")
+	}
+
+	updated, err := client.Resize(ctx, "app", 80, 24)
+	if err != nil {
+		t.Fatalf("Resize failed: %v", err)
+	}
+	if updated.Cols != 80 || updated.Rows != 24 {
+		t.Fatalf("expected updated 80x24, got %+v", updated)
+	}
+
+	wsOut, _, err := client.run(ctx, false, "show-options", "-w", "-t", "=app:", "-v", "window-size")
+	if err != nil || strings.TrimSpace(wsOut) != "manual" {
+		t.Fatalf("expected window-size=manual after Resize, got %q (err=%v)", wsOut, err)
+	}
+
+	capRes, err := client.Capture(ctx, CaptureOptions{Session: "app"})
+	if err != nil {
+		t.Fatalf("Capture after Resize failed: %v", err)
+	}
+	if capRes.Cols != 80 || capRes.Rows != 24 {
+		t.Fatalf("expected capture to report 80x24, got %dx%d", capRes.Cols, capRes.Rows)
+	}
+}

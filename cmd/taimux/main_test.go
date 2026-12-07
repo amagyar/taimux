@@ -710,3 +710,60 @@ func TestCLIClickMatch(t *testing.T) {
 		t.Fatalf("expected SGR click at (6,2), got:\n%s", out)
 	}
 }
+
+func TestCLIResizeAndSendHelpKeyGrammar(t *testing.T) {
+	// 1. send --help documents tmux named-key grammar.
+	helpOut, _, err := executeCLI("send", "--help")
+	if err != nil {
+		t.Fatalf("send --help failed: %v", err)
+	}
+	for _, token := range []string{"Enter", "Escape", "Tab", "C-c", "Up", "Down", "M-x"} {
+		if !strings.Contains(helpOut, token) {
+			t.Fatalf("expected send --help to document %q, got:\n%s", token, helpOut)
+		}
+	}
+
+	// 2. taimux resize updates geometry and records a "resize" event.
+	socket := fmt.Sprintf("taimux-cli-resize-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+	recDir := t.TempDir()
+	if _, stderr, err := executeCLI(
+		"--socket", socket,
+		"start", "rsz",
+		"--cols", "100", "--rows", "30",
+		"--record", "--record-dir", recDir,
+		"--", "/bin/sh",
+	); err != nil {
+		t.Fatalf("start failed: %v (%s)", err, stderr)
+	}
+
+	if _, _, err := executeCLI("--socket", socket, "resize", "rsz", "--cols", "0", "--rows", "24"); err == nil {
+		t.Fatalf("expected invalid --cols 0 to fail")
+	}
+
+	resizeOut, stderr, err := executeCLI("--socket", socket, "resize", "rsz", "--cols", "80", "--rows", "24", "--format", "json")
+	if err != nil {
+		t.Fatalf("resize failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(resizeOut, `"cols": 80`) || !strings.Contains(resizeOut, `"rows": 24`) {
+		t.Fatalf("unexpected resize JSON output:\n%s", resizeOut)
+	}
+
+	capOut, stderr, err := executeCLI("--socket", socket, "capture", "rsz", "--format", "json")
+	if err != nil {
+		t.Fatalf("capture after resize failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(capOut, `"cols": 80`) || !strings.Contains(capOut, `"rows": 24`) {
+		t.Fatalf("expected capture after resize to report 80x24, got:\n%s", capOut)
+	}
+
+	logOut, stderr, err := executeCLI("--socket", socket, "log", "rsz", "--record-dir", recDir)
+	if err != nil {
+		t.Fatalf("log after resize failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(logOut, "resize") {
+		t.Fatalf("expected 'resize' event in log output, got:\n%s", logOut)
+	}
+}

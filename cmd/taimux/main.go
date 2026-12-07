@@ -63,6 +63,7 @@ func newRootCmd() *cobra.Command {
 		newAttachCmd(&opts),
 		newDoctorCmd(&opts),
 		newExecCmd(&opts),
+		newResizeCmd(&opts),
 		newJobCmd(&opts),
 		newSendCmd(&opts),
 		newClickCmd(&opts),
@@ -271,6 +272,53 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 	return cmd
 }
 
+func newResizeCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		cols   int
+		rows   int
+		format string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "resize <name>",
+		Short: "Resize a session's locked manual viewport dimensions",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			session := args[0]
+			if !cmd.Flags().Changed("cols") || !cmd.Flags().Changed("rows") {
+				err := &app.Error{Code: "invalid_argument", Message: "viewport: both --cols and --rows are required"}
+				outputApplicationError(cmd, format, err)
+				return err
+			}
+			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
+			if err != nil {
+				return err
+			}
+			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
+			if err != nil {
+				return err
+			}
+			info, err := app.NewWithConfig(client, cfg).Resize(cmd.Context(), session, cols, rows)
+			if err != nil {
+				outputApplicationError(cmd, format, err)
+				return err
+			}
+			if strings.EqualFold(format, "json") {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(info)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Resized session %q to %dx%d\n", info.Name, info.Cols, info.Rows)
+			return err
+		},
+	}
+
+	cmd.Flags().IntVar(&cols, "cols", 0, "New terminal width in columns (1..1000)")
+	cmd.Flags().IntVar(&rows, "rows", 0, "New terminal height in rows (1..500)")
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
+}
+
 func newKillCmd(rootOpts *rootOptions) *cobra.Command {
 	var all bool
 
@@ -437,7 +485,14 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "send <name> <keys...>",
 		Short: "Send keystrokes to a TUI/REPL session and optionally wait for settle or regex match",
-		Args:  cobra.MinimumNArgs(1),
+		Long: `Send keystrokes to a TUI/REPL session and optionally wait for settle or regex match.
+
+Use --text to transmit literal text verbatim without interpreting tmux key names.
+In positional key-list mode, common tmux named keys include:
+  Enter, Escape, Tab, BTab, Space, BSpace, DC (Delete)
+  Up, Down, Left, Right, Home, End, PPage, NPage
+  C-c, C-d, C-p, C-n, C-l (Control chords), M-x (Alt/Meta chords)`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[0]
 			keys := args[1:]
@@ -1326,12 +1381,21 @@ func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, reco
 
 	recRoot := recorder.ResolveOutputDir(cfg.Recording.OutputDir, wd)
 	if strings.TrimSpace(runIDFlag) != "" {
-		rec, err := recorder.FindRun(recRoot, strings.TrimSpace(runIDFlag))
+		runID := strings.TrimSpace(runIDFlag)
+		rec, err := recorder.FindRun(recRoot, runID)
+		if err != nil && recordDirFlag == "" {
+			if indexed, idxErr := recorder.LookupUserRunByID(runID); idxErr == nil {
+				rec, err = indexed, nil
+			}
+		}
 		if err != nil {
-			return nil, fmt.Errorf("no recording found for run %q at %s: %w", runIDFlag, recRoot, err)
+			if recorder.IsNotFoundError(err) {
+				return nil, fmt.Errorf("no recording found for run %q (was the session started with --record? Use --record-dir to specify a custom path)", runID)
+			}
+			return nil, fmt.Errorf("no recording found for run %q: %w", runID, err)
 		}
 		if session != "" && rec.Meta.Session != session {
-			return nil, fmt.Errorf("recording run %q belongs to session %q, not %q", runIDFlag, rec.Meta.Session, session)
+			return nil, fmt.Errorf("recording run %q belongs to session %q, not %q", runID, rec.Meta.Session, session)
 		}
 		return rec, nil
 	}
@@ -1350,9 +1414,17 @@ func resolveRecordingSessionDir(ctx context.Context, rootOpts *rootOptions, reco
 	} else {
 		recDir = recRoot
 		rec, err = recorder.FindSessionInNamespace(recDir, cfg.Tmux.Socket, session)
+		if err != nil && recordDirFlag == "" {
+			if indexed, idxErr := recorder.LookupUserRunBySession(cfg.Tmux.Socket, session); idxErr == nil {
+				rec, err = indexed, nil
+			}
+		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("no recording found for session %q at %s: %w", session, recDir, err)
+		if recorder.IsNotFoundError(err) {
+			return nil, fmt.Errorf("no recording found for session %q (was it started with --record? Use --record-dir to specify a custom path)", session)
+		}
+		return nil, fmt.Errorf("no recording found for session %q: %w", session, err)
 	}
 	return rec, nil
 }

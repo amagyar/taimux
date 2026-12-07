@@ -313,3 +313,92 @@ func TestRecordDaemonExitsCleanlyOnSIGTERM(t *testing.T) {
 		}
 	}
 }
+
+func TestCrossCWDRecordingLookupAndActionableMissingError(t *testing.T) {
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	socket := fmt.Sprintf("taimux-crosscwd-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	startDir := t.TempDir()
+	otherDir := t.TempDir()
+
+	// Start a recorded session in startDir.
+	startJSON, stderr, err := executeCLI(
+		"--socket", socket,
+		"start", "xdir",
+		"--cols", "80", "--rows", "12",
+		"-C", startDir,
+		"--record",
+		"--format", "json",
+		"--", "/bin/sh",
+	)
+	if err != nil {
+		t.Fatalf("start --record failed: %v (%s)", err, stderr)
+	}
+	var started struct {
+		RecordingRunID string `json:"recording_run_id"`
+		RecordingDir   string `json:"recording_dir"`
+	}
+	if err := json.Unmarshal([]byte(startJSON), &started); err != nil {
+		t.Fatalf("unmarshal start JSON: %v (%s)", err, startJSON)
+	}
+	if started.RecordingRunID == "" {
+		t.Fatalf("expected RecordingRunID, got %s", startJSON)
+	}
+
+	// Kill the session so it is no longer active.
+	if _, stderr, err := executeCLI("--socket", socket, "kill", "xdir"); err != nil {
+		t.Fatalf("kill xdir failed: %v (%s)", err, stderr)
+	}
+
+	// Switch to a completely different working directory without --record-dir.
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(otherDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	// 1. `taimux log xdir` resolves from user-state index across cwds.
+	logOut, stderr, err := executeCLI("--socket", socket, "log", "xdir")
+	if err != nil {
+		t.Fatalf("cross-cwd log failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(logOut, "start") {
+		t.Fatalf("expected start event in cross-cwd log output, got:\n%s", logOut)
+	}
+
+	// 2. `taimux log xdir --run <id>` resolves across cwds too.
+	logRunOut, stderr, err := executeCLI("--socket", socket, "log", "xdir", "--run", started.RecordingRunID)
+	if err != nil {
+		t.Fatalf("cross-cwd log --run failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(logRunOut, "start") {
+		t.Fatalf("expected start event in cross-cwd log --run output, got:\n%s", logRunOut)
+	}
+
+	// 3. `taimux replay xdir` resolves across cwds too.
+	replayHTML := filepath.Join(t.TempDir(), "out.html")
+	if _, stderr, err := executeCLI("--socket", socket, "replay", "xdir", "--html", replayHTML); err != nil {
+		t.Fatalf("cross-cwd replay failed: %v (%s)", err, stderr)
+	}
+	if _, err := os.Stat(replayHTML); err != nil {
+		t.Fatalf("expected replay HTML at %s: %v", replayHTML, err)
+	}
+
+	// 4. Missing recording returns actionable hint without raw lstat leak.
+	_, _, missErr := executeCLI("--socket", socket, "log", "never-recorded")
+	if missErr == nil {
+		t.Fatalf("expected error for missing recording")
+	}
+	msg := missErr.Error()
+	if !strings.Contains(msg, "--record") || !strings.Contains(msg, "--record-dir") || strings.Contains(msg, "lstat") {
+		t.Fatalf("expected actionable --record/--record-dir hint without raw lstat, got: %q", msg)
+	}
+}

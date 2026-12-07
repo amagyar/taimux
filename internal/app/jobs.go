@@ -479,7 +479,7 @@ func (c *controller) checkShell(ctx context.Context) (*tmux.RuntimePane, error) 
 	if isSupportedShell(pane.Command) {
 		return pane, nil
 	}
-	return nil, &Error{Code: "unsupported_shell", Message: "exec requires an idle sh/bash/zsh shell; use send for TUIs and REPLs"}
+	return nil, &Error{Code: "unsupported_shell", Message: fmt.Sprintf("requires an idle sh/bash/zsh shell (foreground: %q); use send for TUIs and REPLs", strings.TrimSpace(pane.Command))}
 }
 
 func (c *controller) checkStartupShell(ctx context.Context, startup bool) (*tmux.RuntimePane, error) {
@@ -496,7 +496,7 @@ func (c *controller) checkStartupShell(ctx context.Context, startup bool) (*tmux
 			(strings.TrimSpace(pane.StartCommand) == "" || isSupportedShell(pane.StartCommand)) &&
 			(pane.Session.CreatedAt.IsZero() || time.Since(pane.Session.CreatedAt) < 10*time.Second)
 		if !canSettle || !time.Now().Before(deadline) {
-			return nil, &Error{Code: "unsupported_shell", Message: "exec requires an idle sh/bash/zsh shell; use send for TUIs and REPLs"}
+			return nil, &Error{Code: "unsupported_shell", Message: fmt.Sprintf("requires an idle sh/bash/zsh shell (foreground: %q); use send for TUIs and REPLs", strings.TrimSpace(pane.Command))}
 		}
 		select {
 		case <-ctx.Done():

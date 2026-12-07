@@ -478,3 +478,61 @@ func TestMCPMouseMatch(t *testing.T) {
 		t.Fatalf("unexpected taimux_mouse match result: %+v", clickRes)
 	}
 }
+
+func TestMCPResizeTool(t *testing.T) {
+	socket := fmt.Sprintf("taimux-mcp-resize-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { _ = client.KillAll(ctx) })
+	srv := NewServer(config.Default(), client)
+
+	// 1. tools/list exposes taimux_resize.
+	found := false
+	for _, def := range ToolDefinitions() {
+		if def.Name == "taimux_resize" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected ToolDefinitions to register taimux_resize")
+	}
+
+	if resp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_start","arguments":{"name":"mcprsz","cols":100,"rows":30,"command":"/bin/sh"}}`),
+	}); resp.Result.(CallToolResult).IsError {
+		t.Fatalf("taimux_start failed: %+v", resp)
+	}
+
+	rszResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_resize","arguments":{"name":"mcprsz","cols":80,"rows":24}}`),
+	})
+	rszRes := rszResp.Result.(CallToolResult)
+	if rszRes.IsError {
+		t.Fatalf("taimux_resize failed: %+v", rszRes)
+	}
+	var info tmux.SessionInfo
+	if err := json.Unmarshal([]byte(rszRes.Content[0].Text), &info); err != nil {
+		t.Fatalf("unmarshal resize info: %v", err)
+	}
+	if info.Cols != 80 || info.Rows != 24 {
+		t.Fatalf("expected resized 80x24, got %+v", info)
+	}
+
+	capResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"mcprsz"}}`),
+	})
+	var capRes tmux.CaptureResult
+	if err := json.Unmarshal([]byte(capResp.Result.(CallToolResult).Content[0].Text), &capRes); err != nil {
+		t.Fatalf("unmarshal capture: %v", err)
+	}
+	if capRes.Cols != 80 || capRes.Rows != 24 {
+		t.Fatalf("expected capture 80x24 after taimux_resize, got %dx%d", capRes.Cols, capRes.Rows)
+	}
+}

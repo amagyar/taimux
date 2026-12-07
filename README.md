@@ -47,6 +47,9 @@ taimux attach dev
 # Interactive clients keep their normal Ctrl+K behavior.
 taimux attach -w dev
 
+# Resize a running session's locked manual viewport dimensions (preserves window-size manual)
+taimux resize dev --cols 80 --rows 24
+
 # Terminate a specific session or all taimux sessions
 taimux kill dev
 taimux kill --all
@@ -55,7 +58,7 @@ taimux kill --all
 ## Agent Interaction Commands (`exec`, `send`, `click`, `scroll`, `wait`, `capture`)
 
 ```bash
-# Execute a synchronous command in the stateful shell (preserves env vars & cwd, returns exact exit code)
+# Execute a synchronous command in the stateful shell (runs inside the session pane, preserves env vars & cwd, and captures structured output + exact exit code independently of pane scrollback)
 taimux exec dev "export FOO=bar && go test ./..."
 taimux exec dev "echo \$FOO" --format json
 
@@ -258,6 +261,7 @@ Standalone HTML exports embed frames and timeline data as HTML-escaped JSON rend
 | :--- | :--- | :--- | :--- |
 | `taimux_start` | `name` | `cols`, `rows`, `command`, `workdir`, `keep`, `sandbox`, `containment`, `engine`, `image` | Starts an isolated session with `window-size manual` (`keep: true` enables `remain-on-exit`; `containment`: `native` default or `full`). |
 | `taimux_list` | *(none)* | *(none)* | Lists active sessions on the isolated `taimux` socket. |
+| `taimux_resize` | `name`, `cols`, `rows` | *(none)* | Resizes an active session's locked manual viewport dimensions while keeping `window-size manual`. |
 | `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions. |
 | `taimux_exec` | `name`, `command` | `timeout_ms`, `kill_on_timeout` | Runs a shell command synchronously and returns isolated output + exit code. |
 | `taimux_send` | `name`, either `keys` or `text` | `enter`, `enter_delay`, `job_id`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Injects keys or literal text (with optional `enter_delay` pause before Enter), waits for settle/regex/disappearance, and optionally returns an `image/png` block. |

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -409,5 +410,23 @@ func TestServiceKillAndRollbackLeaveNoLateWrites(t *testing.T) {
 	}
 	if string(kaEventsLater) != string(kaEventsAfter) {
 		t.Fatalf("sampler wrote late events after KillAll returned")
+	}
+}
+
+func TestFormatSendSummaryIncludesFlags(t *testing.T) {
+	txt := "hello"
+	summary := formatSendSummary(tmux.SendOptions{
+		Text:        &txt,
+		Enter:       true,
+		EnterDelay:  200 * time.Millisecond,
+		Settle:      250 * time.Millisecond,
+		WaitFor:     "ready",
+		WaitForNew:  "prompt",
+		WaitForGone: "spinner",
+	})
+	for _, want := range []string{`text "hello"`, "enter", "enter-delay=200ms", "settle=250ms", `wait-for="ready"`, `wait-for-new="prompt"`, `wait-for-gone="spinner"`} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("expected formatSendSummary to contain %q, got %q", want, summary)
+		}
 	}
 }

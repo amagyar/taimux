@@ -78,6 +78,9 @@ func (s *Service) sessionEndedFallback(session string, origErr error) error {
 	}
 	recRoot := recorder.ResolveOutputDir(s.Recording.OutputDir, "")
 	rec, err := recorder.FindSessionInNamespace(recRoot, s.Client.Socket, session)
+	if (err != nil || rec == nil) && s.Recording.OutputDir == "" {
+		rec, err = recorder.LookupUserRunBySession(s.Client.Socket, session)
+	}
 	if err != nil || rec == nil {
 		return appErr
 	}
@@ -180,6 +183,13 @@ func (s *Service) initSessionRecording(ctx context.Context, dir string, info *tm
 
 	info.RecordingRunID = rec.Meta.RunID
 	info.RecordingDir = rec.Dir
+	_ = recorder.RecordUserRunIndex(recorder.UserIndexEntry{
+		Namespace:     s.Client.Socket,
+		Session:       info.Name,
+		RunID:         rec.Meta.RunID,
+		RunDir:        rec.Dir,
+		CreatedUnixMs: rec.Meta.StartUnixMs,
+	})
 	return nil
 }
 
@@ -295,6 +305,15 @@ func formatSendSummary(opts tmux.SendOptions) string {
 	}
 	if opts.EnterDelay > 0 {
 		extras = append(extras, fmt.Sprintf("enter-delay=%s", opts.EnterDelay))
+	}
+	if opts.Settle > 0 {
+		extras = append(extras, fmt.Sprintf("settle=%s", opts.Settle))
+	}
+	if opts.WaitFor != "" {
+		extras = append(extras, fmt.Sprintf("wait-for=%q", opts.WaitFor))
+	}
+	if opts.WaitForNew != "" {
+		extras = append(extras, fmt.Sprintf("wait-for-new=%q", opts.WaitForNew))
 	}
 	if opts.WaitForGone != "" {
 		extras = append(extras, fmt.Sprintf("wait-for-gone=%q", opts.WaitForGone))

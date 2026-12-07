@@ -126,6 +126,36 @@ func (s *Service) Start(ctx context.Context, opts tmux.StartOptions) (*tmux.Sess
 	return info, nil
 }
 func (s *Service) List(ctx context.Context) ([]tmux.SessionInfo, error) { return s.Client.List(ctx) }
+
+func (s *Service) Resize(ctx context.Context, name string, cols, rows int) (*tmux.SessionInfo, error) {
+	if cols < 1 || cols > 1000 || rows < 1 || rows > 500 {
+		return nil, invalid("viewport", fmt.Sprintf("dimensions must be within cols 1..1000 and rows 1..500 (got %dx%d)", cols, rows))
+	}
+	bound, err := s.Client.Bind(ctx, name)
+	if err != nil {
+		return nil, s.sessionEndedFallback(name, err)
+	}
+	info, err := bound.Session(ctx, name)
+	if err != nil {
+		return nil, s.sessionEndedFallback(name, err)
+	}
+	if info.PaneDead {
+		return nil, applicationError(&tmux.SessionEndedError{Session: name, ExitCode: info.ExitCode})
+	}
+	updated, err := bound.Resize(ctx, name, cols, rows)
+	if err != nil {
+		return nil, applicationError(err)
+	}
+	if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
+		snap, _ := bound.Capture(ctx, tmux.CaptureOptions{Session: name, IncludeANSI: true})
+		_ = recordToBinding(dir, info.ID, recorder.EventOptions{
+			Type:     "resize",
+			Summary:  fmt.Sprintf("resize %s (%dx%d)", name, cols, rows),
+			Snapshot: snap,
+		})
+	}
+	return updated, nil
+}
 func (s *Service) Kill(ctx context.Context, name string) error {
 	bound, err := s.Client.Bind(ctx, name)
 	if err != nil {

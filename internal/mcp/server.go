@@ -208,6 +208,21 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return jsonTextToolResult(sessions, false)
 
+	case "taimux_resize":
+		var args struct {
+			Name string `json:"name"`
+			Cols int    `json:"cols"`
+			Rows int    `json:"rows"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorToolResult(err)
+		}
+		info, err := s.Service.Resize(ctx, args.Name, args.Cols, args.Rows)
+		if err != nil {
+			return errorToolResult(err)
+		}
+		return jsonTextToolResult(info, false)
+
 	case "taimux_kill":
 		var args struct {
 			Name string `json:"name"`
@@ -655,6 +670,19 @@ func ToolDefinitions() []ToolDefinition {
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "taimux_resize",
+			Description: "Resize an active session's locked manual viewport dimensions while keeping window-size manual.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "Target session name"},
+					"cols": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "description": "New viewport width in columns (1..1000)"},
+					"rows": map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "New viewport height in rows (1..500)"},
+				},
+				"required": []string{"name", "cols", "rows"},
 			},
 		},
 		{

@@ -82,6 +82,18 @@ func (s *Server) validateTool(ctx context.Context, name string, raw json.RawMess
 			}
 		}
 	}
+	if name == "taimux_resize" {
+		for _, field := range []string{"cols", "rows"} {
+			rawVal, ok := fields[field]
+			if !ok {
+				return &app.Error{Code: "invalid_argument", Message: field + ": is required"}
+			}
+			var n int
+			if err := json.Unmarshal(rawVal, &n); err != nil {
+				return &app.Error{Code: "invalid_argument", Message: field + ": must be an integer"}
+			}
+		}
+	}
 	if name == "taimux_start" {
 		if rawContainment, ok := fields["containment"]; ok {
 			var mode string

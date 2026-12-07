@@ -302,3 +302,35 @@ func (c *Client) GetSessionOption(ctx context.Context, name, option string) stri
 	}
 	return strings.TrimSpace(stdout)
 }
+
+// Resize explicitly updates a session's manual viewport dimensions while keeping window-size manual.
+func (c *Client) Resize(ctx context.Context, name string, cols, rows int) (*SessionInfo, error) {
+	if !c.bound {
+		b, err := c.sessionClient(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		return b.Resize(ctx, name, cols, rows)
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("session name cannot be empty")
+	}
+	if cols < 1 || cols > 1000 || rows < 1 || rows > 500 {
+		return nil, fmt.Errorf("viewport dimensions must be within cols 1..1000 and rows 1..500 (got %dx%d)", cols, rows)
+	}
+	if !c.HasSession(ctx, name) {
+		return nil, fmt.Errorf("session %q does not exist", name)
+	}
+	target := "=" + name + ":"
+	if _, stderr, err := c.run(ctx, false, "set-option", "-w", "-t", target, "window-size", "manual"); err != nil {
+		return nil, fmt.Errorf("tmux set window-size manual failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	if _, stderr, err := c.run(ctx, false, "resize-window", "-t", target, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows)); err != nil {
+		return nil, fmt.Errorf("tmux resize-window failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	if info, err := c.Session(ctx, name); err == nil && info != nil {
+		return info, nil
+	}
+	return &SessionInfo{Name: name, Cols: cols, Rows: rows}, nil
+}
