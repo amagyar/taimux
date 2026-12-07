@@ -94,20 +94,36 @@ func (c *Client) startPane(ctx context.Context, opts StartOptions) (*SessionInfo
 		"-e", "HISTCONTROL=ignorespace:ignoreboth",
 	}
 	if !(c.record != nil && c.record.isContained()) && len(cmdToRun) > 0 && filepath.Base(cmdToRun[0]) == "zsh" {
-		shimDir := filepath.Join(os.TempDir(), "taimux-zdotdir")
+		var shimDir string
 		if c.record != nil && c.record.Protected {
 			shimDir = filepath.Join(c.record.RunDir, "zdotdir")
-		}
-		if zdotdir, err := ensureZshNoHistoryShimAt(shimDir); err == nil {
-			origZdotdir := os.Getenv("ZDOTDIR")
-			if origZdotdir == "" {
-				origZdotdir = os.Getenv("HOME")
-			}
-			args = append(args,
-				"-e", "TAIMUX_ORIG_ZDOTDIR="+origZdotdir,
-				"-e", "ZDOTDIR="+zdotdir,
+		} else {
+			var (
+				root string
+				err  error
 			)
+			if c.stateDirectory != "" {
+				root, err = privateDirectory(c.stateDirectory)
+			} else {
+				root, err = stateRoot()
+			}
+			if err != nil {
+				return nil, fmt.Errorf("prepare zsh bootstrap state root: %w", err)
+			}
+			shimDir = filepath.Join(root, "zdotdir")
 		}
+		zdotdir, err := ensureZshNoHistoryShimAt(shimDir)
+		if err != nil {
+			return nil, fmt.Errorf("prepare zsh bootstrap shim: %w", err)
+		}
+		origZdotdir := os.Getenv("ZDOTDIR")
+		if origZdotdir == "" {
+			origZdotdir = os.Getenv("HOME")
+		}
+		args = append(args,
+			"-e", "TAIMUX_ORIG_ZDOTDIR="+origZdotdir,
+			"-e", "ZDOTDIR="+zdotdir,
+		)
 	}
 	if opts.WorkDir != "" {
 		args = append(args, "-c", opts.WorkDir)
@@ -237,13 +253,24 @@ func parsePaneDead(deadStr, statusStr string) (bool, *int) {
 // zsh startup files (preserving PATH, aliases, and tools) and then disables history file
 // persistence so taimux sessions never pollute ~/.zsh_history.
 func ensureZshNoHistoryShim() (string, error) {
-	return ensureZshNoHistoryShimAt(filepath.Join(os.TempDir(), "taimux-zdotdir"))
+	root, err := stateRoot()
+	if err != nil {
+		return "", err
+	}
+	return ensureZshNoHistoryShimAt(filepath.Join(root, "zdotdir"))
 }
 
 func ensureZshNoHistoryShimAt(dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	verifiedDir, err := privateDirectory(dir)
+	if err != nil {
 		return "", err
 	}
+	root, err := os.OpenRoot(verifiedDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+
 	files := map[string]string{
 		".zshenv": `if [ -n "$TAIMUX_ORIG_ZDOTDIR" ] && [ -f "$TAIMUX_ORIG_ZDOTDIR/.zshenv" ]; then
   ZDOTDIR="$TAIMUX_ORIG_ZDOTDIR" . "$TAIMUX_ORIG_ZDOTDIR/.zshenv"
@@ -277,11 +304,33 @@ SAVEHIST=0
 `,
 	}
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+		if fi, statErr := root.Lstat(name); statErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				return "", fmt.Errorf("unsafe zsh shim file %q: must be a regular file", name)
+			}
+		} else if !os.IsNotExist(statErr) {
+			return "", statErr
+		}
+		tmpName := fmt.Sprintf(".%s.tmp-%d", name, time.Now().UnixNano())
+		f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return "", err
+		}
+		if _, err := f.Write([]byte(content)); err != nil {
+			_ = f.Close()
+			_ = root.Remove(tmpName)
+			return "", err
+		}
+		if err := f.Close(); err != nil {
+			_ = root.Remove(tmpName)
+			return "", err
+		}
+		if err := root.Rename(tmpName, name); err != nil {
+			_ = root.Remove(tmpName)
 			return "", err
 		}
 	}
-	return dir, nil
+	return verifiedDir, nil
 }
 
 // KillAll terminates the entire isolated tmux server and all its sessions.
