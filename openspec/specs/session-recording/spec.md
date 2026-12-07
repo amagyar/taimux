@@ -67,11 +67,19 @@ The system SHALL allocate a distinct recording directory for each recorded sessi
 - **THEN** recording initialization fails without changing the existing target data
 
 ### Requirement: Recording lookup preserves run ownership
-Active recording writes SHALL use the recording directory assigned to that session. Historical log and replay requests SHALL select the latest initialized recording for the requested name in the configured root, with read-only lookup of legacy recordings for safe single-component names. Unrecorded sessions SHALL NOT append to historical recordings.
+Active recording writes SHALL use the recording directory assigned to that session. Historical `log` and `replay` requests SHALL resolve the latest recording for the requested name (or explicit `--run <id>`) in the selected namespace across working directories via user-state metadata when `--record-dir` is not set, with read-only legacy fallback. Missing recordings SHALL report an actionable hint instead of a raw `lstat` error. Unrecorded sessions SHALL NOT append to historical recordings.
 
 #### Scenario: Log and replay after a recorded restart
 - **WHEN** two completed recordings have the same session name and log or replay is requested after the session exits
 - **THEN** the latest recording is selected and both recordings remain on disk
+
+#### Scenario: Log and replay from a different working directory after session exit
+- **WHEN** a recorded session was started in `/repo-a`, later exited, and a caller invokes `taimux log <name>` or `taimux replay <name>` (with or without `--run <id>`) from `/tmp` without `--record-dir`
+- **THEN** the system resolves the recording run from user-state metadata without requiring the caller to match the session's original working directory
+
+#### Scenario: Missing recording reports an actionable hint
+- **WHEN** `taimux log` or `taimux replay` is invoked for a session with no recording
+- **THEN** the error states that no recording was found and hints that the session may not have been started with `--record` (or to pass `--record-dir`), without leaking a raw `lstat` error
 
 #### Scenario: Legacy recording compatibility
 - **WHEN** a legacy recording exists under a safe single-component session name and no newer recording exists
