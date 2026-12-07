@@ -339,3 +339,142 @@ func TestMCPKeepAndSessionEnded(t *testing.T) {
 		t.Fatalf("expected session_ended (exit 11) in wait error block, got: %+v", waitErrObj)
 	}
 }
+
+func TestMCPEnterDelayAndWaitForGone(t *testing.T) {
+	socket := fmt.Sprintf("taimux-mcp-ed-wfg-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+	srv := NewServer(config.Default(), client)
+
+	if resp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_start","arguments":{"name":"mcptui","cols":80,"rows":12,"command":"/bin/sh"}}`),
+	}); resp.Result.(CallToolResult).IsError {
+		t.Fatalf("taimux_start failed: %+v", resp)
+	}
+
+	// Negative enter_delay fails validation.
+	badResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_send","arguments":{"name":"mcptui","text":"echo NO","enter":true,"enter_delay":"-5ms"}}`),
+	})
+	if res := badResp.Result.(CallToolResult); !res.IsError || !strings.Contains(res.Content[0].Text, "enter_delay") {
+		t.Fatalf("expected enter_delay validation error, got: %+v", badResp)
+	}
+
+	// Positive enter_delay + wait_for_gone.
+	start := time.Now()
+	sendResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_send","arguments":{"name":"mcptui","text":"printf '\\033[2J\\033[HThinking...\\n'; sleep 0.25; printf '\\033[2J\\033[HMCP_DONE\\n'","enter":true,"enter_delay":"150ms","wait_for":"Thinking\\.\\.\\.","timeout_ms":5000}}`),
+	})
+	if res := sendResp.Result.(CallToolResult); res.IsError {
+		t.Fatalf("taimux_send with enter_delay failed: %+v", res)
+	}
+	if time.Since(start) < 130*time.Millisecond {
+		t.Fatalf("expected enter_delay 150ms to pause >= 130ms")
+	}
+
+	waitResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`4`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_wait","arguments":{"name":"mcptui","wait_for_gone":"Thinking\\.\\.\\.","settle_ms":100,"timeout_ms":5000}}`),
+	})
+	waitRes := waitResp.Result.(CallToolResult)
+	if waitRes.IsError || !strings.Contains(waitRes.Content[0].Text, "MCP_DONE") || strings.Contains(waitRes.Content[0].Text, "Thinking...") {
+		t.Fatalf("unexpected taimux_wait wait_for_gone result: %+v", waitRes)
+	}
+}
+
+func TestMCPCaptureTrimAndTextRegion(t *testing.T) {
+	socket := fmt.Sprintf("taimux-mcp-trim-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+	srv := NewServer(config.Default(), client)
+
+	if resp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_start","arguments":{"name":"mcpbox","cols":80,"rows":12,"command":"/bin/sh"}}`),
+	}); resp.Result.(CallToolResult).IsError {
+		t.Fatalf("taimux_start failed: %+v", resp)
+	}
+
+	if resp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_send","arguments":{"name":"mcpbox","text":"printf '\\033[2J\\033[H┌──────────────┐                        │ RIGHT_PANEL\\n│ MCP_MAIN_TXT │                        │ RIGHT_2\\n└──────────────┘                        │ RIGHT_3\\n'","enter":true,"wait_for":"MCP_MAIN_TXT"}}`),
+	}); resp.Result.(CallToolResult).IsError {
+		t.Fatalf("taimux_send failed: %+v", resp)
+	}
+
+	capResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"mcpbox","region":"0,0,30,5","trim":true}}`),
+	})
+	capRes := capResp.Result.(CallToolResult)
+	if capRes.IsError {
+		t.Fatalf("taimux_capture with region+trim failed: %+v", capRes)
+	}
+	var parsed tmux.CaptureResult
+	if err := json.Unmarshal([]byte(capRes.Content[0].Text), &parsed); err != nil {
+		t.Fatalf("unmarshal capture: %v", err)
+	}
+	if !strings.Contains(parsed.Text, "MCP_MAIN_TXT") || strings.Contains(parsed.Text, "RIGHT_PANEL") || strings.Contains(parsed.Text, "┌──") {
+		t.Fatalf("unexpected MCP region+trim text:\n%q", parsed.Text)
+	}
+}
+
+func TestMCPMouseMatch(t *testing.T) {
+	socket := fmt.Sprintf("taimux-mcp-match-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+	srv := NewServer(config.Default(), client)
+
+	if resp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_start","arguments":{"name":"mcpmatch","cols":80,"rows":12,"command":"stty -icanon -echo min 1 time 0; printf 'Top\\n  Ask anything...\\n'; cat -u -v"}}`),
+	}); resp.Result.(CallToolResult).IsError {
+		t.Fatalf("taimux_start failed: %+v", resp)
+	}
+	if resp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"mcpmatch","wait_for":"Ask anything\\.\\.\\.","timeout_ms":3000}}`),
+	}); resp.Result.(CallToolResult).IsError {
+		t.Fatalf("wait capture failed: %+v", resp)
+	}
+
+	// Reject combining match with col/row.
+	badResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_mouse","arguments":{"name":"mcpmatch","action":"click","col":1,"row":1,"match":"Ask"}}`),
+	})
+	if res := badResp.Result.(CallToolResult); !res.IsError || !strings.Contains(res.Content[0].Text, "match") {
+		t.Fatalf("expected conflict error when combining match and col/row, got: %+v", badResp)
+	}
+
+	// "  Ask anything..." is at 0-based (2, 1) -> 1-based SGR (3, 2).
+	clickResp := srv.HandleRequest(ctx, Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`4`), Method: "tools/call",
+		Params: json.RawMessage(`{"name":"taimux_mouse","arguments":{"name":"mcpmatch","action":"click","match":"Ask anything\\.\\.\\.","wait_for":"\\^\\[\\[<0;3;2M\\^\\[\\[<0;3;2m","timeout_ms":3000}}`),
+	})
+	clickRes := clickResp.Result.(CallToolResult)
+	if clickRes.IsError || !strings.Contains(clickRes.Content[0].Text, "^[[<0;3;2M^[[<0;3;2m") {
+		t.Fatalf("unexpected taimux_mouse match result: %+v", clickRes)
+	}
+}

@@ -584,3 +584,129 @@ func TestCLIKeepAndSessionEndedVisibility(t *testing.T) {
 		t.Fatalf("expected JSON session_ended error from send, got stdout=%q err=%v", sendOut, sendErr)
 	}
 }
+
+func TestCLIEnterDelayAndWaitForGone(t *testing.T) {
+	socket := fmt.Sprintf("taimux-cli-ed-wfg-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	if _, stderr, err := executeCLI("--socket", socket, "start", "tui", "--cols", "80", "--rows", "12", "--", "/bin/sh"); err != nil {
+		t.Fatalf("start failed: %v (%s)", err, stderr)
+	}
+
+	// Negative --enter-delay fails validation before side effects.
+	if _, _, err := executeCLI("--socket", socket, "send", "tui", "--text", "echo NOPE", "--enter", "--enter-delay", "-5ms"); err == nil {
+		t.Fatalf("expected negative --enter-delay to fail")
+	}
+
+	start := time.Now()
+	out, stderr, err := executeCLI(
+		"--socket", socket,
+		"send", "tui",
+		"--text", `printf '\033[2J\033[HWorking...\n'; sleep 0.3; printf '\033[2J\033[HCLI_DONE\n'`,
+		"--enter",
+		"--enter-delay", "150ms",
+		"--wait-for", `Working\.\.\.`,
+		"--timeout", "5s",
+	)
+	if err != nil {
+		t.Fatalf("send with --enter-delay failed: %v (%s)", err, stderr)
+	}
+	if time.Since(start) < 130*time.Millisecond {
+		t.Fatalf("expected --enter-delay 150ms to delay >= 130ms")
+	}
+	if !strings.Contains(out, "Working...") {
+		t.Fatalf("expected Working... in send output, got:\n%s", out)
+	}
+
+	waitOut, stderr, err := executeCLI("--socket", socket, "wait", "tui", "--wait-for-gone", `Working\.\.\.`, "--settle", "100ms", "--timeout", "5s")
+	if err != nil {
+		t.Fatalf("wait --wait-for-gone failed: %v (%s)", err, stderr)
+	}
+	if strings.Contains(waitOut, "Working...") || !strings.Contains(waitOut, "CLI_DONE") {
+		t.Fatalf("unexpected wait --wait-for-gone output:\n%s", waitOut)
+	}
+}
+
+func TestCLICaptureTrimAndTextRegion(t *testing.T) {
+	socket := fmt.Sprintf("taimux-cli-trim-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	if _, stderr, err := executeCLI("--socket", socket, "start", "box", "--cols", "80", "--rows", "12", "--", "/bin/sh"); err != nil {
+		t.Fatalf("start failed: %v (%s)", err, stderr)
+	}
+
+	// Render a boxed screen with a right-hand side panel starting at col 40.
+	script := `printf '\033[2J\033[H┌──────────────────────────┐            │ SIDE_HDR\n│                          │            │ SIDE_1\n│  MAIN_CONTENT_LINE       │            │ SIDE_2\n└──────────────────────────┘            │ SIDE_3\n'`
+	if _, stderr, err := executeCLI("--socket", socket, "send", "box", "--text", script, "--enter", "--wait-for", "MAIN_CONTENT_LINE"); err != nil {
+		t.Fatalf("send box failed: %v (%s)", err, stderr)
+	}
+
+	// 1. Capture with --region (no --screenshot) + --trim drops side panel, borders, and blank rows.
+	out, stderr, err := executeCLI("--socket", socket, "capture", "box", "--region", "0,0,35,6", "--trim")
+	if err != nil {
+		t.Fatalf("capture --region --trim failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(out, "MAIN_CONTENT_LINE") {
+		t.Fatalf("expected MAIN_CONTENT_LINE in trimmed region capture, got:\n%s", out)
+	}
+	if strings.Contains(out, "SIDE_HDR") || strings.Contains(out, "SIDE_1") {
+		t.Fatalf("expected right side panel to be cropped out, got:\n%s", out)
+	}
+	if strings.Contains(out, "┌──") || strings.Contains(out, "└──") {
+		t.Fatalf("expected border-only lines to be trimmed, got:\n%s", out)
+	}
+
+	// 2. Out-of-bounds --region rejected.
+	if _, _, err := executeCLI("--socket", socket, "capture", "box", "--region", "60,0,40,6"); err == nil {
+		t.Fatalf("expected out-of-bounds --region to fail")
+	}
+}
+
+func TestCLIClickMatch(t *testing.T) {
+	socket := fmt.Sprintf("taimux-cli-click-match-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
+	})
+
+	if _, stderr, err := executeCLI(
+		"--socket", socket,
+		"start", "clickui",
+		"--cols", "80", "--rows", "12",
+		"--cmd", "stty -icanon -echo min 1 time 0; printf 'Header\\n    Ask anything...\\n'; cat -u -v",
+	); err != nil {
+		t.Fatalf("start failed: %v (%s)", err, stderr)
+	}
+	if _, _, err := executeCLI("--socket", socket, "capture", "clickui", "--wait-for", `Ask anything\.\.\.`, "--timeout", "3s"); err != nil {
+		t.Fatalf("wait for prompt failed: %v", err)
+	}
+
+	// Conflicting positional coords + --match rejected.
+	if _, _, err := executeCLI("--socket", socket, "click", "clickui", "1", "1", "--match", "Ask"); err == nil {
+		t.Fatalf("expected error when combining positional coords and --match")
+	}
+
+	// Unmatched regex rejected.
+	if _, _, err := executeCLI("--socket", socket, "click", "clickui", "--match", "DOES_NOT_EXIST"); err == nil {
+		t.Fatalf("expected error for unmatched --match")
+	}
+
+	// "    Ask anything..." is at 0-based (4, 1) -> with --offset 1,0 -> (5, 1) -> 1-based SGR (6, 2).
+	out, stderr, err := executeCLI(
+		"--socket", socket,
+		"click", "clickui",
+		"--match", `Ask anything\.\.\.`,
+		"--offset", "1,0",
+		"--wait-for", `\^\[\[<0;6;2M\^\[\[<0;6;2m`,
+		"--timeout", "3s",
+	)
+	if err != nil {
+		t.Fatalf("click --match failed: %v (%s)", err, stderr)
+	}
+	if !strings.Contains(out, "^[[<0;6;2M^[[<0;6;2m") {
+		t.Fatalf("expected SGR click at (6,2), got:\n%s", out)
+	}
+}

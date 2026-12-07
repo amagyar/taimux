@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/adev/taimux/internal/app"
 	"github.com/adev/taimux/internal/render"
@@ -108,24 +110,26 @@ func (s *Server) validateTool(ctx context.Context, name string, raw json.RawMess
 			}
 			if cursor != "" {
 				var scrollback, settleMs int
-				var waitFor, waitForNew, region string
-				var styles, screenshot, ruler bool
+				var waitFor, waitForNew, waitForGone, region string
+				var styles, trim, screenshot, ruler bool
 				var scale float64
 				_ = json.Unmarshal(fields["scrollback"], &scrollback)
 				_ = json.Unmarshal(fields["settle_ms"], &settleMs)
 				_ = json.Unmarshal(fields["wait_for"], &waitFor)
 				_ = json.Unmarshal(fields["wait_for_new"], &waitForNew)
+				_ = json.Unmarshal(fields["wait_for_gone"], &waitForGone)
 				_ = json.Unmarshal(fields["styles"], &styles)
+				_ = json.Unmarshal(fields["trim"], &trim)
 				_ = json.Unmarshal(fields["screenshot"], &screenshot)
 				_ = json.Unmarshal(fields["ruler"], &ruler)
 				_ = json.Unmarshal(fields["region"], &region)
 				_ = json.Unmarshal(fields["scale"], &scale)
-				hasShot := screenshot || ruler || region != "" || scale != 0
-				if err := app.ValidateContinuation(cursor, scrollback, waitFor, waitForNew, 0, styles, hasShot); err != nil {
+				hasShot := screenshot || ruler || scale != 0
+				if err := app.ValidateContinuation(cursor, scrollback, waitFor, waitForNew, waitForGone, 0, styles, trim, region, hasShot); err != nil {
 					return err
 				}
 				if settleMs != 0 {
-					return &app.Error{Code: "invalid_argument", Message: "cursor: cannot be combined with wait_for, wait_for_new, or settle"}
+					return &app.Error{Code: "invalid_argument", Message: "cursor: cannot be combined with wait_for, wait_for_new, wait_for_gone, or settle"}
 				}
 			}
 		}
@@ -135,6 +139,44 @@ func (s *Server) validateTool(ctx context.Context, name string, raw json.RawMess
 		_, hasKeys := fields["keys"]
 		if hasText == hasKeys {
 			return &app.Error{Code: "invalid_argument", Message: "text: supply exactly one of text or keys"}
+		}
+		if rawDelay, ok := fields["enter_delay"]; ok {
+			var delayStr string
+			if err := json.Unmarshal(rawDelay, &delayStr); err != nil {
+				return &app.Error{Code: "invalid_argument", Message: "enter_delay: must be a duration string"}
+			}
+			if strings.TrimSpace(delayStr) != "" {
+				d, err := time.ParseDuration(strings.TrimSpace(delayStr))
+				if err != nil {
+					return &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("enter_delay: invalid duration %q: %v", delayStr, err)}
+				}
+				if err := app.ValidateEnterDelay(d); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if name == "taimux_mouse" {
+		var matchStr string
+		if rawMatch, ok := fields["match"]; ok {
+			if err := json.Unmarshal(rawMatch, &matchStr); err != nil {
+				return &app.Error{Code: "invalid_argument", Message: "match: must be a string"}
+			}
+		}
+		hasMatch := strings.TrimSpace(matchStr) != ""
+		_, hasCol := fields["col"]
+		_, hasRow := fields["row"]
+		if hasMatch && (hasCol || hasRow) {
+			return &app.Error{Code: "invalid_argument", Message: "match: cannot combine match with col/row coordinates"}
+		}
+		if !hasMatch && (!hasCol || !hasRow) {
+			return &app.Error{Code: "invalid_argument", Message: "mouse: provide either col and row, or match"}
+		}
+		if rawIdx, ok := fields["match_index"]; ok {
+			var idx int
+			if err := json.Unmarshal(rawIdx, &idx); err != nil || idx < 0 {
+				return &app.Error{Code: "invalid_argument", Message: "match_index: must be a nonnegative integer"}
+			}
 		}
 	}
 	var screenshot bool

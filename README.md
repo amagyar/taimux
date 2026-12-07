@@ -59,24 +59,29 @@ taimux kill --all
 taimux exec dev "export FOO=bar && go test ./..."
 taimux exec dev "echo \$FOO" --format json
 
-# Send interactive keystrokes to a TUI or REPL and wait for the screen to settle or match a pattern
+# Send interactive keystrokes to a TUI or REPL and wait for the screen to settle or match/clear a pattern
 taimux send dev "Down" "Down" "Enter" --settle 250ms
 taimux send dev "2 + 2" --enter --wait-for "^>>> " --timeout 5s
+taimux send dev --text "explain this" --enter --enter-delay 300ms --wait-for-gone "Thinking\\.\\.\\." --settle 500ms --timeout 30s
 taimux send dev "next question" --enter --wait-for-new "And now\\?" --timeout 10s
 
-# Click, double-click, or drag at 0-based (col, row) coordinates shown by --ruler (SGR 1006 mouse events)
+# Click, double-click, or drag at 0-based (col, row) coordinates shown by --ruler, or target visible text via --match (SGR 1006 mouse events)
 taimux click dev 24 8 --settle 200ms
+taimux click dev --match "Ask anything\\.\\.\\." --settle 200ms
+taimux click dev --match "Submit" --index 1 --offset 2,0
 taimux click dev 24 8 --button right --double --screenshot /tmp/dev-click.png
 taimux click dev 10 5 --drag-to 30,5 --settle 200ms
 
 # Scroll the mouse wheel up or down at 0-based (col, row) coordinates
 taimux scroll dev 15 10 down --lines 3 --settle 150ms
 
-# Pause intentionally or wait for terminal settle / regex conditions
+# Pause intentionally or wait for terminal settle / regex appearance or disappearance
 taimux wait dev --for 2s --settle 250ms
+taimux wait dev --wait-for-gone "⠋|⠙|⠹|⠸" --settle 500ms --timeout 60s
 
-# Capture the current visible viewport state (plain text or structured JSON with cursor coordinates, scrollback, styles, and region/scaled screenshots)
+# Capture the current visible viewport state (plain text or structured JSON with cursor_x, cursor_y, cursor_visible, scrollback, styles, text/screenshot --region crop, --trim, and scaled screenshots)
 taimux capture dev
+taimux capture dev --region 0,0,80,36 --trim
 taimux capture dev --scrollback 100 --styles --format json
 taimux capture dev --screenshot /tmp/dev.png --ruler
 taimux capture dev --screenshot /tmp/dialog.png --region 10,5,40,12 --scale 2
@@ -255,10 +260,10 @@ Standalone HTML exports embed frames and timeline data as HTML-escaped JSON rend
 | `taimux_list` | *(none)* | *(none)* | Lists active sessions on the isolated `taimux` socket. |
 | `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions. |
 | `taimux_exec` | `name`, `command` | `timeout_ms`, `kill_on_timeout` | Runs a shell command synchronously and returns isolated output + exit code. |
-| `taimux_send` | `name`, either `keys` or `text` | `enter`, `job_id`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Injects keys or literal text, waits for settle/regex, and optionally returns an `image/png` block. |
-| `taimux_mouse` | `name`, `col`, `row` | `action`, `button`, `job_id`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Dispatches SGR 1006 coordinate mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
-| `taimux_wait` | `name` | `for_ms`, `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Pauses for `for_ms` and/or waits for terminal settle or regex conditions. |
-| `taimux_capture` | `name` | `settle_ms`, `wait_for`, `wait_for_new`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Returns viewport JSON metadata (plus optional scrollback & style spans) + optional base64 `image/png` content block. |
+| `taimux_send` | `name`, either `keys` or `text` | `enter`, `enter_delay`, `job_id`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Injects keys or literal text (with optional `enter_delay` pause before Enter), waits for settle/regex/disappearance, and optionally returns an `image/png` block. |
+| `taimux_mouse` | `name`, either (`col` and `row`) or `match` | `action`, `button`, `job_id`, `match_index`, `offset_col`, `offset_row`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Dispatches SGR 1006 coordinate or regex-matched mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
+| `taimux_wait` | `name` | `for_ms`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Pauses for `for_ms` and/or waits for terminal settle or regex appearance/disappearance conditions. |
+| `taimux_capture` | `name` | `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `trim`, `screenshot`, `ruler`, `region`, `scale` | Returns viewport JSON metadata (`cursor_x`, `cursor_y`, `cursor_visible`, optional scrollback, styles, text-level `region` crop, and `trim`) + optional base64 `image/png` content block. |
 | `taimux_job_submit` | `name`, `command` | — | Accepts a durable command and returns its job ID. |
 | `taimux_job_status` | `job_id` | — | Returns lifecycle and nullable final exit status. |
 | `taimux_job_output` | `job_id` | `offset`, `limit` | Reads normalized UTF-8 output with raw-byte continuation offsets. |

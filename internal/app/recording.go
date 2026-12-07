@@ -281,13 +281,28 @@ func readJobRecordingError(dir, jobID string) string {
 }
 
 func formatSendSummary(opts tmux.SendOptions) string {
+	var base string
 	if opts.Text != nil {
-		return fmt.Sprintf("text %q", *opts.Text)
+		base = fmt.Sprintf("text %q", *opts.Text)
+	} else if len(opts.Keys) > 0 {
+		base = strings.Join(opts.Keys, " ")
+	} else {
+		base = "send"
 	}
-	if len(opts.Keys) > 0 {
-		return strings.Join(opts.Keys, " ")
+	var extras []string
+	if opts.Enter {
+		extras = append(extras, "enter")
 	}
-	return "send"
+	if opts.EnterDelay > 0 {
+		extras = append(extras, fmt.Sprintf("enter-delay=%s", opts.EnterDelay))
+	}
+	if opts.WaitForGone != "" {
+		extras = append(extras, fmt.Sprintf("wait-for-gone=%q", opts.WaitForGone))
+	}
+	if len(extras) > 0 {
+		return base + " (" + strings.Join(extras, ", ") + ")"
+	}
+	return base
 }
 
 func formatMouseEvent(opts tmux.MouseOptions) (string, string) {
@@ -302,6 +317,9 @@ func formatMouseEvent(opts tmux.MouseOptions) (string, string) {
 	if action == "" {
 		action = "mouse"
 	}
+	if opts.Match != "" {
+		return action, fmt.Sprintf("%s match=%q", action, opts.Match)
+	}
 	return action, fmt.Sprintf("%s (%d,%d)", action, opts.Col, opts.Row)
 }
 
@@ -315,6 +333,9 @@ func formatWaitSummary(opts tmux.WaitOptions) string {
 	}
 	if opts.WaitForNew != "" {
 		parts = append(parts, fmt.Sprintf("wait-for-new=%q", opts.WaitForNew))
+	}
+	if opts.WaitForGone != "" {
+		parts = append(parts, fmt.Sprintf("wait-for-gone=%q", opts.WaitForGone))
 	}
 	if opts.Settle > 0 {
 		parts = append(parts, fmt.Sprintf("settle=%s", opts.Settle))

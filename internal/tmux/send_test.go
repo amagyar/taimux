@@ -359,3 +359,121 @@ func TestDeadPaneCaptureSendMouseAndWait(t *testing.T) {
 		t.Fatalf("expected Capture --wait-for to return final screen, got %+v", capWaitSnap)
 	}
 }
+
+func TestSendEnterDelayAndWaitForGone(t *testing.T) {
+	requireUnixSocket(t)
+	socket := fmt.Sprintf("taimux-ed-wfg-%d", time.Now().UnixNano())
+	client, err := NewClient("", socket)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = client.KillAll(ctx)
+	})
+
+	if _, err := client.Start(ctx, StartOptions{
+		Name:    "ui",
+		Cols:    80,
+		Rows:    24,
+		Command: []string{"/bin/sh"},
+	}); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	// 1. Negative EnterDelay rejected before transmission.
+	if _, err := client.Send(ctx, SendOptions{
+		Session:    "ui",
+		Text:       literalText("echo NEVER_SENT"),
+		Enter:      true,
+		EnterDelay: -10 * time.Millisecond,
+	}); err == nil {
+		t.Fatalf("expected negative EnterDelay to be rejected")
+	}
+
+	// 2. Positive EnterDelay pauses between payload and Enter.
+	start := time.Now()
+	res, err := client.Send(ctx, SendOptions{
+		Session:    "ui",
+		Text:       literalText("echo DELAYED_OK"),
+		Enter:      true,
+		EnterDelay: 200 * time.Millisecond,
+		WaitFor:    "DELAYED_OK",
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Send with EnterDelay failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 180*time.Millisecond {
+		t.Fatalf("expected Send with 200ms EnterDelay to take >= 180ms, took %s", elapsed)
+	}
+	if !strings.Contains(res.Text, "DELAYED_OK") {
+		t.Fatalf("expected DELAYED_OK in output, got:\n%s", res.Text)
+	}
+
+	// 3. Context cancellation during EnterDelay aborts promptly.
+	cancelCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer cancel()
+	cancelStart := time.Now()
+	_, cancelErr := client.Send(cancelCtx, SendOptions{
+		Session:    "ui",
+		Text:       literalText("echo CANCEL_TEST"),
+		Enter:      true,
+		EnterDelay: 2 * time.Second,
+	})
+	if !errors.Is(cancelErr, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded during EnterDelay, got %v", cancelErr)
+	}
+	if time.Since(cancelStart) > 500*time.Millisecond {
+		t.Fatalf("expected context cancel during EnterDelay to abort promptly")
+	}
+	// Clear partial line in shell.
+	_, _ = client.Send(ctx, SendOptions{Session: "ui", Keys: []string{"C-c"}, Settle: 100 * time.Millisecond})
+
+	// 4. Invalid WaitForGone regex fails before sending keys.
+	if _, err := client.Send(ctx, SendOptions{
+		Session:     "ui",
+		Text:        literalText("echo BAD_REGEX_NEVER"),
+		Enter:       true,
+		WaitForGone: "[unclosed",
+	}); err == nil {
+		t.Fatalf("expected invalid WaitForGone regex to fail")
+	}
+
+	// 5. WaitForGone blocks while spinner/Thinking... is visible and returns once it disappears.
+	if _, err := client.Send(ctx, SendOptions{
+		Session: "ui",
+		Text:    literalText(`printf '\033[2J\033[HThinking...\n'; sleep 0.35; printf '\033[2J\033[HFINAL_ANSWER\n'`),
+		Enter:   true,
+		WaitFor: `Thinking\.\.\.`,
+		Timeout: 5 * time.Second,
+	}); err != nil {
+		t.Fatalf("Send spinner command failed: %v", err)
+	}
+
+	goneStart := time.Now()
+	goneSnap, err := client.Wait(ctx, WaitOptions{
+		Session:     "ui",
+		WaitForGone: `Thinking\.\.\.`,
+		Settle:      100 * time.Millisecond,
+		Timeout:     5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Wait --wait-for-gone failed: %v", err)
+	}
+	if time.Since(goneStart) < 200*time.Millisecond {
+		t.Fatalf("expected WaitForGone to block while Thinking... was visible, returned in %s", time.Since(goneStart))
+	}
+	if strings.Contains(goneSnap.Text, "Thinking...") || !strings.Contains(goneSnap.Text, "FINAL_ANSWER") {
+		t.Fatalf("unexpected WaitForGone viewport:\n%s", goneSnap.Text)
+	}
+
+	// 6. WaitForGone times out if pattern remains present.
+	if _, err := client.Capture(ctx, CaptureOptions{
+		Session:     "ui",
+		WaitForGone: "FINAL_ANSWER",
+		Timeout:     250 * time.Millisecond,
+	}); !errors.Is(err, ErrWaitTimeout) {
+		t.Fatalf("expected ErrWaitTimeout when WaitForGone pattern stays on screen, got %v", err)
+	}
+}

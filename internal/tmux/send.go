@@ -14,31 +14,34 @@ import (
 
 // SendOptions configures interactive keystroke injection and post-send waiting.
 type SendOptions struct {
-	Session    string
-	Keys       []string
-	Text       *string
-	JobID      string
-	Enter      bool
-	Settle     time.Duration
-	WaitFor    string
-	WaitForNew string
-	Timeout    time.Duration
-	Scrollback int
-	Styles     bool
-	MaxBytes   int
+	Session     string
+	Keys        []string
+	Text        *string
+	JobID       string
+	Enter       bool
+	EnterDelay  time.Duration
+	Settle      time.Duration
+	WaitFor     string
+	WaitForNew  string
+	WaitForGone string
+	Timeout     time.Duration
+	Scrollback  int
+	Styles      bool
+	MaxBytes    int
 }
 
 // WaitOptions configures an intentional pause or synchronization on a session.
 type WaitOptions struct {
-	Session    string
-	For        time.Duration
-	Settle     time.Duration
-	WaitFor    string
-	WaitForNew string
-	Timeout    time.Duration
-	Scrollback int
-	Styles     bool
-	MaxBytes   int
+	Session     string
+	For         time.Duration
+	Settle      time.Duration
+	WaitFor     string
+	WaitForNew  string
+	WaitForGone string
+	Timeout     time.Duration
+	Scrollback  int
+	Styles      bool
+	MaxBytes    int
 }
 
 // CaptureOptions configures viewport state inspection and optional pre-capture waiting.
@@ -48,12 +51,15 @@ type CaptureOptions struct {
 	Settle       time.Duration
 	WaitFor      string
 	WaitForNew   string
+	WaitForGone  string
 	BaselineText *string
 	Timeout      time.Duration
 	Scrollback   int
 	Styles       bool
 	MaxBytes     int
 	Cursor       string
+	Region       string
+	Trim         bool
 }
 
 // CaptureResult represents the structured state of a session's active pane.
@@ -140,16 +146,34 @@ func (c *Client) Send(ctx context.Context, opts SendOptions) (*CaptureResult, er
 	if opts.Text != nil && len(opts.Keys) > 0 {
 		return nil, fmt.Errorf("text and keys are mutually exclusive")
 	}
+	if opts.EnterDelay < 0 {
+		return nil, fmt.Errorf("enter_delay must be nonnegative")
+	}
+	if opts.WaitForGone != "" {
+		if _, err := compileMultilineRegex(opts.WaitForGone); err != nil {
+			return nil, fmt.Errorf("invalid --wait-for-gone regex %q: %w", opts.WaitForGone, err)
+		}
+	}
+	hasPayload := false
 	if opts.Text != nil {
+		hasPayload = true
 		if stderr, err := c.sendKeys(ctx, session, "-l", "--", *opts.Text); err != nil {
 			return nil, fmt.Errorf("tmux literal text failed: %w (%s)", err, stderr)
 		}
 	} else if len(opts.Keys) > 0 {
+		hasPayload = true
 		if stderr, err := c.sendKeys(ctx, session, append([]string{"--"}, opts.Keys...)...); err != nil {
 			return nil, fmt.Errorf("tmux send-keys failed: %w (%s)", err, strings.TrimSpace(stderr))
 		}
 	}
 	if opts.Enter {
+		if hasPayload && opts.EnterDelay > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(opts.EnterDelay):
+			}
+		}
 		if stderr, err := c.sendKeys(ctx, session, "Enter"); err != nil {
 			return nil, fmt.Errorf("tmux send-keys Enter failed: %w (%s)", err, strings.TrimSpace(stderr))
 		}
@@ -161,6 +185,7 @@ func (c *Client) Send(ctx context.Context, opts SendOptions) (*CaptureResult, er
 		Settle:       opts.Settle,
 		WaitFor:      opts.WaitFor,
 		WaitForNew:   opts.WaitForNew,
+		WaitForGone:  opts.WaitForGone,
 		BaselineText: baselineText,
 		Timeout:      opts.Timeout,
 		Scrollback:   opts.Scrollback,
@@ -227,6 +252,7 @@ func (c *Client) Wait(ctx context.Context, opts WaitOptions) (*CaptureResult, er
 		Settle:       opts.Settle,
 		WaitFor:      opts.WaitFor,
 		WaitForNew:   opts.WaitForNew,
+		WaitForGone:  opts.WaitForGone,
 		BaselineText: baselineText,
 		Timeout:      opts.Timeout,
 		Scrollback:   opts.Scrollback,
@@ -282,7 +308,16 @@ func (c *Client) Capture(ctx context.Context, opts CaptureOptions) (*CaptureResu
 		baselineCount = len(newPattern.FindAllStringIndex(baselineText, -1))
 	}
 
-	if opts.Settle <= 0 && pattern == nil && newPattern == nil {
+	var gonePattern *regexp.Regexp
+	if opts.WaitForGone != "" {
+		compiled, err := compileMultilineRegex(opts.WaitForGone)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --wait-for-gone regex %q: %w", opts.WaitForGone, err)
+		}
+		gonePattern = compiled
+	}
+
+	if opts.Settle <= 0 && pattern == nil && newPattern == nil && gonePattern == nil {
 		return c.captureSnapshot(ctx, session, opts.IncludeANSI || opts.Styles, opts.Scrollback, opts.Styles)
 	}
 
@@ -336,9 +371,10 @@ func (c *Client) Capture(ctx context.Context, opts CaptureOptions) (*CaptureResu
 
 		patternMatched := pattern == nil || pattern.MatchString(snap.Text)
 		newPatternMatched := newPattern == nil || hasNewRegexMatch(newPattern, baselineText, baselineCount, snap.Text)
+		goneSatisfied := gonePattern == nil || !gonePattern.MatchString(snap.Text)
 		settleSatisfied := opts.Settle <= 0 || (strings.TrimSpace(snap.Text) != "" && time.Since(stableSince) >= opts.Settle)
 
-		if patternMatched && newPatternMatched && settleSatisfied {
+		if patternMatched && newPatternMatched && goneSatisfied && settleSatisfied {
 			if opts.IncludeANSI || opts.Styles {
 				return c.captureSnapshot(ctx, session, true, opts.Scrollback, opts.Styles)
 			}

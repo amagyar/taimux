@@ -51,7 +51,13 @@ func applicationError(err error) error {
 	code := "session_unavailable"
 	if strings.Contains(err.Error(), "does not exist") || strings.Contains(err.Error(), "no session named") {
 		code = "session_not_found"
-	} else if strings.Contains(err.Error(), "cannot be empty") || strings.Contains(err.Error(), "invalid session name") {
+	} else if strings.Contains(err.Error(), "not found in visible viewport") {
+		code = "match_not_found"
+	} else if strings.Contains(err.Error(), "cannot be empty") ||
+		strings.Contains(err.Error(), "invalid session name") ||
+		strings.Contains(err.Error(), "unsupported mouse") ||
+		strings.Contains(err.Error(), "outside the") ||
+		strings.Contains(err.Error(), "invalid match regex") {
 		code = "invalid_argument"
 	}
 	return &Error{Code: code, Message: err.Error()}
@@ -293,7 +299,7 @@ func (s *Service) Exec(ctx context.Context, opts tmux.ExecOptions) (*tmux.ExecRe
 	return result, nil
 }
 func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.CaptureResult, error) {
-	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.WaitForGone, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 		return nil, err
 	}
 	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
@@ -301,6 +307,9 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	}
 	if opts.Text != nil && len(opts.Keys) > 0 {
 		return nil, invalid("text", "cannot combine literal text and keys")
+	}
+	if err := ValidateEnterDelay(opts.EnterDelay); err != nil {
+		return nil, err
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
 	if err != nil {
@@ -317,7 +326,7 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	if err = s.rpc(ctx, info, "send", opts, &reply); err != nil {
 		return nil, err
 	}
-	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, WaitForGone: opts.WaitForGone, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
 	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
 		err = applicationError(err)
 	}
@@ -342,14 +351,28 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	return res, err
 }
 func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.CaptureResult, error) {
-	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.WaitForGone, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 		return nil, err
 	}
 	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
 		return nil, err
 	}
-	if _, err := tmux.FormatSGRMouseSequences(opts); err != nil {
-		return nil, invalid("mouse", err.Error())
+	if opts.Match != "" {
+		if opts.MatchIndex < 0 {
+			return nil, invalid("match_index", "must be nonnegative")
+		}
+		if _, _, err := tmux.ResolveMatchCoords("", opts.Match, 0, 0, 0); err != nil && strings.Contains(err.Error(), "invalid match regex") {
+			return nil, invalid("match", err.Error())
+		}
+		probe := opts
+		probe.Col, probe.Row = 0, 0
+		if _, err := tmux.FormatSGRMouseSequences(probe); err != nil {
+			return nil, invalid("mouse", err.Error())
+		}
+	} else {
+		if _, err := tmux.FormatSGRMouseSequences(opts); err != nil {
+			return nil, invalid("mouse", err.Error())
+		}
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
 	if err != nil {
@@ -362,14 +385,16 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 	if info.PaneDead {
 		return nil, applicationError(&tmux.SessionEndedError{Session: opts.Session, ExitCode: info.ExitCode})
 	}
-	if err := tmux.ValidateMouseBounds(opts, info.Cols, info.Rows); err != nil {
-		return nil, invalid("mouse", err.Error())
+	if opts.Match == "" {
+		if err := tmux.ValidateMouseBounds(opts, info.Cols, info.Rows); err != nil {
+			return nil, invalid("mouse", err.Error())
+		}
 	}
 	var reply mutationReply
 	if err = s.rpc(ctx, info, "mouse", opts, &reply); err != nil {
 		return nil, err
 	}
-	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
+	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, WaitForGone: opts.WaitForGone, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
 	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
 		err = applicationError(err)
 	}
@@ -395,7 +420,7 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 	return res, err
 }
 func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.CaptureResult, error) {
-	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.WaitForGone, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 		return nil, err
 	}
 	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
@@ -442,12 +467,12 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 		return nil, err
 	}
 	if opts.Cursor != "" {
-		if err := ValidateContinuation(opts.Cursor, opts.Scrollback, opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Styles, false); err != nil {
+		if err := ValidateContinuation(opts.Cursor, opts.Scrollback, opts.WaitFor, opts.WaitForNew, opts.WaitForGone, opts.Settle, opts.Styles, opts.Trim, opts.Region, false); err != nil {
 			return nil, err
 		}
 		return s.ContinueCapture(ctx, opts.Session, opts.Cursor, opts.MaxBytes)
 	}
-	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+	if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.WaitForGone, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 		return nil, err
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
@@ -458,11 +483,21 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 	if err != nil {
 		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
+	cropRegion, err := tmux.ValidateTextRegion(opts.Region, info.Cols, info.Rows, opts.Scrollback)
+	if err != nil {
+		return nil, invalid("region", err.Error())
+	}
 	result, err := bound.Capture(ctx, opts)
 	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
 		err = applicationError(err)
 	}
 	if result != nil {
+		if cropRegion != nil {
+			result.Text = tmux.CropTextRegion(result.Text, cropRegion)
+		}
+		if opts.Trim {
+			result.Text = tmux.TrimBorderAndBlankLines(result.Text)
+		}
 		if hookErr := s.observed(info.ID, "capture"); hookErr != nil && err == nil {
 			err = hookErr
 		}

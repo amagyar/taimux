@@ -304,9 +304,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Text       *string  `json:"text"`
 			JobID      string   `json:"job_id"`
 			Enter      bool     `json:"enter"`
-			SettleMs   int      `json:"settle_ms"`
-			WaitFor    string   `json:"wait_for"`
-			WaitForNew string   `json:"wait_for_new"`
+			EnterDelay string   `json:"enter_delay"`
+			SettleMs    int      `json:"settle_ms"`
+			WaitFor     string   `json:"wait_for"`
+			WaitForNew  string   `json:"wait_for_new"`
+			WaitForGone string   `json:"wait_for_gone"`
 			TimeoutMs  int      `json:"timeout_ms"`
 			Scrollback int      `json:"scrollback"`
 			Styles     bool     `json:"styles"`
@@ -323,19 +325,29 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.TimeoutMs > 0 {
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
+		var enterDelay time.Duration
+		if strings.TrimSpace(args.EnterDelay) != "" {
+			parsed, err := time.ParseDuration(strings.TrimSpace(args.EnterDelay))
+			if err != nil {
+				return errorToolResult(&app.Error{Code: "invalid_argument", Message: fmt.Sprintf("enter_delay: invalid duration %q: %v", args.EnterDelay, err)})
+			}
+			enterDelay = parsed
+		}
 		res, err := s.Service.Send(ctx, tmux.SendOptions{
-			Session:    args.Name,
-			Keys:       args.Keys,
-			Text:       args.Text,
-			JobID:      args.JobID,
-			Enter:      args.Enter,
-			Settle:     time.Duration(args.SettleMs) * time.Millisecond,
-			WaitFor:    args.WaitFor,
-			WaitForNew: args.WaitForNew,
-			Timeout:    timeout,
-			Scrollback: args.Scrollback,
-			Styles:     args.Styles,
-			MaxBytes:   args.MaxBytes,
+			Session:     args.Name,
+			Keys:        args.Keys,
+			Text:        args.Text,
+			JobID:       args.JobID,
+			Enter:       args.Enter,
+			EnterDelay:  enterDelay,
+			Settle:      time.Duration(args.SettleMs) * time.Millisecond,
+			WaitFor:     args.WaitFor,
+			WaitForNew:  args.WaitForNew,
+			WaitForGone: args.WaitForGone,
+			Timeout:     timeout,
+			Scrollback:  args.Scrollback,
+			Styles:      args.Styles,
+			MaxBytes:    args.MaxBytes,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
@@ -348,8 +360,12 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Action          string  `json:"action"`
 			JobID           string  `json:"job_id"`
 			Button          string  `json:"button"`
-			Col             int     `json:"col"`
-			Row             int     `json:"row"`
+			Col             *int    `json:"col"`
+			Row             *int    `json:"row"`
+			Match           string  `json:"match"`
+			MatchIndex      int     `json:"match_index"`
+			OffsetCol       int     `json:"offset_col"`
+			OffsetRow       int     `json:"offset_row"`
 			ToCol           int     `json:"to_col"`
 			ToRow           int     `json:"to_row"`
 			ScrollDirection string  `json:"scroll_direction"`
@@ -357,6 +373,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SettleMs        int     `json:"settle_ms"`
 			WaitFor         string  `json:"wait_for"`
 			WaitForNew      string  `json:"wait_for_new"`
+			WaitForGone     string  `json:"wait_for_gone"`
 			TimeoutMs       int     `json:"timeout_ms"`
 			Scrollback      int     `json:"scrollback"`
 			Styles          bool    `json:"styles"`
@@ -373,13 +390,24 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.TimeoutMs > 0 {
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
+		var col, row int
+		if args.Col != nil {
+			col = *args.Col
+		}
+		if args.Row != nil {
+			row = *args.Row
+		}
 		res, err := s.Service.Mouse(ctx, tmux.MouseOptions{
 			Session:         args.Name,
 			Action:          tmux.MouseAction(args.Action),
 			JobID:           args.JobID,
 			Button:          tmux.MouseButton(args.Button),
-			Col:             args.Col,
-			Row:             args.Row,
+			Col:             col,
+			Row:             row,
+			Match:           args.Match,
+			MatchIndex:      args.MatchIndex,
+			OffsetCol:       args.OffsetCol,
+			OffsetRow:       args.OffsetRow,
 			ToCol:           args.ToCol,
 			ToRow:           args.ToRow,
 			ScrollDirection: tmux.ScrollDirection(args.ScrollDirection),
@@ -387,6 +415,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Settle:          time.Duration(args.SettleMs) * time.Millisecond,
 			WaitFor:         args.WaitFor,
 			WaitForNew:      args.WaitForNew,
+			WaitForGone:     args.WaitForGone,
 			Timeout:         timeout,
 			Scrollback:      args.Scrollback,
 			Styles:          args.Styles,
@@ -401,9 +430,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var args struct {
 			Name       string  `json:"name"`
 			ForMs      int     `json:"for_ms"`
-			SettleMs   int     `json:"settle_ms"`
-			WaitFor    string  `json:"wait_for"`
-			WaitForNew string  `json:"wait_for_new"`
+			SettleMs    int     `json:"settle_ms"`
+			WaitFor     string  `json:"wait_for"`
+			WaitForNew  string  `json:"wait_for_new"`
+			WaitForGone string  `json:"wait_for_gone"`
 			TimeoutMs  int     `json:"timeout_ms"`
 			Scrollback int     `json:"scrollback"`
 			Styles     bool    `json:"styles"`
@@ -421,15 +451,16 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			timeout = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
 		res, err := s.Service.Wait(ctx, tmux.WaitOptions{
-			Session:    args.Name,
-			For:        time.Duration(args.ForMs) * time.Millisecond,
-			Settle:     time.Duration(args.SettleMs) * time.Millisecond,
-			WaitFor:    args.WaitFor,
-			WaitForNew: args.WaitForNew,
-			Timeout:    timeout,
-			Scrollback: args.Scrollback,
-			Styles:     args.Styles,
-			MaxBytes:   args.MaxBytes,
+			Session:     args.Name,
+			For:         time.Duration(args.ForMs) * time.Millisecond,
+			Settle:      time.Duration(args.SettleMs) * time.Millisecond,
+			WaitFor:     args.WaitFor,
+			WaitForNew:  args.WaitForNew,
+			WaitForGone: args.WaitForGone,
+			Timeout:     timeout,
+			Scrollback:  args.Scrollback,
+			Styles:      args.Styles,
+			MaxBytes:    args.MaxBytes,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
@@ -439,18 +470,20 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	case "taimux_capture":
 		var args struct {
 			Name       string  `json:"name"`
-			SettleMs   int     `json:"settle_ms"`
-			WaitFor    string  `json:"wait_for"`
-			WaitForNew string  `json:"wait_for_new"`
+			SettleMs    int     `json:"settle_ms"`
+			WaitFor     string  `json:"wait_for"`
+			WaitForNew  string  `json:"wait_for_new"`
+			WaitForGone string  `json:"wait_for_gone"`
 			TimeoutMs  int     `json:"timeout_ms"`
 			Scrollback int     `json:"scrollback"`
 			Styles     bool    `json:"styles"`
 			MaxBytes   int     `json:"max_bytes"`
 			Cursor     string  `json:"cursor"`
-			Screenshot bool    `json:"screenshot"`
-			Ruler      bool    `json:"ruler"`
-			Region     string  `json:"region"`
-			Scale      float64 `json:"scale"`
+			Screenshot  bool    `json:"screenshot"`
+			Ruler       bool    `json:"ruler"`
+			Region      string  `json:"region"`
+			Trim        bool    `json:"trim"`
+			Scale       float64 `json:"scale"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errorToolResult(err)
@@ -465,11 +498,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Settle:      time.Duration(args.SettleMs) * time.Millisecond,
 			WaitFor:     args.WaitFor,
 			WaitForNew:  args.WaitForNew,
+			WaitForGone: args.WaitForGone,
 			Timeout:     timeout,
 			Scrollback:  args.Scrollback,
 			Styles:      args.Styles,
 			MaxBytes:    args.MaxBytes,
 			Cursor:      args.Cursor,
+			Region:      args.Region,
+			Trim:        args.Trim,
 		})
 		if err != nil && res == nil {
 			return errorToolResult(err)
@@ -654,10 +690,12 @@ func ToolDefinitions() []ToolDefinition {
 				"properties": map[string]any{
 					"name":         map[string]any{"type": "string", "description": "Target session name"},
 					"keys":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys or text to send"},
-					"enter":        map[string]any{"type": "boolean", "description": "Append Enter key"},
-					"settle_ms":    map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms (after first non-blank frame)"},
-					"wait_for":     map[string]any{"type": "string", "description": "Regex pattern to wait for"},
-					"wait_for_new": map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match beyond pre-send baseline"},
+					"enter":         map[string]any{"type": "boolean", "description": "Append Enter key"},
+					"enter_delay":   map[string]any{"type": "string", "description": "Optional Go duration pause between payload and Enter (e.g. \"300ms\")"},
+					"settle_ms":     map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms (after first non-blank frame)"},
+					"wait_for":      map[string]any{"type": "string", "description": "Regex pattern to wait for"},
+					"wait_for_new":  map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match beyond pre-send baseline"},
+					"wait_for_gone": map[string]any{"type": "string", "description": "Regex pattern to wait until it disappears from the viewport"},
 					"timeout_ms":   map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
 					"scrollback":   map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
 					"styles":       map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
@@ -678,8 +716,12 @@ func ToolDefinitions() []ToolDefinition {
 					"name":             map[string]any{"type": "string", "description": "Target session name"},
 					"action":           map[string]any{"type": "string", "enum": []string{"click", "double_click", "drag", "scroll"}, "description": "Mouse action (default click)"},
 					"button":           map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}, "description": "Mouse button (default left)"},
-					"col":              map[string]any{"type": "integer", "description": "0-based column coordinate from --ruler"},
-					"row":              map[string]any{"type": "integer", "description": "0-based row coordinate from --ruler"},
+					"col":              map[string]any{"type": "integer", "description": "0-based column coordinate from --ruler (mutually exclusive with match)"},
+					"row":              map[string]any{"type": "integer", "description": "0-based row coordinate from --ruler (mutually exclusive with match)"},
+					"match":            map[string]any{"type": "string", "description": "Regex pattern to locate and click in the visible viewport (mutually exclusive with col/row)"},
+					"match_index":      map[string]any{"type": "integer", "description": "0-based occurrence index when match appears multiple times (default 0)"},
+					"offset_col":       map[string]any{"type": "integer", "description": "Column offset applied to the resolved match coordinate (default 0)"},
+					"offset_row":       map[string]any{"type": "integer", "description": "Row offset applied to the resolved match coordinate (default 0)"},
 					"to_col":           map[string]any{"type": "integer", "description": "Destination 0-based column coordinate when action is drag"},
 					"to_row":           map[string]any{"type": "integer", "description": "Destination 0-based row coordinate when action is drag"},
 					"scroll_direction": map[string]any{"type": "string", "enum": []string{"up", "down"}, "description": "Scroll wheel direction when action is scroll"},
@@ -687,6 +729,7 @@ func ToolDefinitions() []ToolDefinition {
 					"settle_ms":        map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms"},
 					"wait_for":         map[string]any{"type": "string", "description": "Regex pattern to wait for"},
 					"wait_for_new":     map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match beyond pre-click baseline"},
+					"wait_for_gone":    map[string]any{"type": "string", "description": "Regex pattern to wait until it disappears from the viewport"},
 					"timeout_ms":       map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
 					"scrollback":       map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
 					"styles":           map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
@@ -695,7 +738,7 @@ func ToolDefinitions() []ToolDefinition {
 					"region":           map[string]any{"type": "string", "description": "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)"},
 					"scale":            map[string]any{"type": "number", "description": "Scale screenshot image dimensions by factor"},
 				},
-				"required": []string{"name", "col", "row"},
+				"required": []string{"name"},
 			},
 		},
 		{
@@ -708,7 +751,8 @@ func ToolDefinitions() []ToolDefinition {
 					"for_ms":       map[string]any{"type": "integer", "description": "Fixed duration in milliseconds to pause before checking conditions"},
 					"settle_ms":    map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms"},
 					"wait_for":     map[string]any{"type": "string", "description": "Regex pattern to wait for"},
-					"wait_for_new": map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match"},
+					"wait_for_new":  map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match"},
+					"wait_for_gone": map[string]any{"type": "string", "description": "Regex pattern to wait until it disappears from the viewport"},
 					"timeout_ms":   map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
 					"scrollback":   map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
 					"styles":       map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
@@ -729,14 +773,16 @@ func ToolDefinitions() []ToolDefinition {
 					"name":         map[string]any{"type": "string", "description": "Target session name"},
 					"settle_ms":    map[string]any{"type": "integer", "description": "Wait for screen to remain unchanged for N ms (after first non-blank frame)"},
 					"wait_for":     map[string]any{"type": "string", "description": "Regex pattern to wait for"},
-					"wait_for_new": map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match"},
+					"wait_for_new":  map[string]any{"type": "string", "description": "Regex pattern to wait for a newly appearing match"},
+					"wait_for_gone": map[string]any{"type": "string", "description": "Regex pattern to wait until it disappears from the viewport"},
 					"timeout_ms":   map[string]any{"type": "integer", "description": "Timeout in milliseconds"},
 					"scrollback":   map[string]any{"type": "integer", "description": "Include N lines of scrollback history above viewport"},
 					"styles":       map[string]any{"type": "boolean", "description": "Include non-default ANSI style spans in metadata"},
 					"screenshot":   map[string]any{"type": "boolean", "description": "Include an image/png screenshot content block"},
-					"ruler":        map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
-					"region":       map[string]any{"type": "string", "description": "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)"},
-					"scale":        map[string]any{"type": "number", "description": "Scale screenshot image dimensions by factor"},
+					"ruler":         map[string]any{"type": "boolean", "description": "Draw row/column coordinate ruler on the screenshot"},
+					"region":        map[string]any{"type": "string", "description": "Crop captured text (and optional screenshot) to 0-based cell region col,row,w,h (e.g. 0,0,80,36)"},
+					"trim":          map[string]any{"type": "boolean", "description": "Drop blank lines and box-drawing/border-only lines from captured text"},
+					"scale":         map[string]any{"type": "number", "description": "Scale screenshot image dimensions by factor"},
 				},
 				"required": []string{"name"},
 			},

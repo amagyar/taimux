@@ -441,11 +441,14 @@ func (c *controller) dispatch(ctx context.Context, req rpcRequest) (any, error) 
 		if opts.Session != c.info.Name {
 			return nil, invalid("session", "request targets a different session")
 		}
-		if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.WaitForGone, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 			return nil, err
 		}
 		if opts.Text != nil && len(opts.Keys) > 0 {
 			return nil, invalid("text", "cannot combine literal text and keys")
+		}
+		if err := ValidateEnterDelay(opts.EnterDelay); err != nil {
+			return nil, err
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -462,7 +465,7 @@ func (c *controller) dispatch(ctx context.Context, req rpcRequest) (any, error) 
 		if err != nil {
 			return nil, err
 		}
-		opts.WaitFor, opts.WaitForNew = "", ""
+		opts.WaitFor, opts.WaitForNew, opts.WaitForGone = "", "", ""
 		opts.Settle, opts.Timeout = 0, 0
 		_, err = c.client.Send(ctx, opts)
 		if err != nil {
@@ -480,7 +483,7 @@ func (c *controller) dispatch(ctx context.Context, req rpcRequest) (any, error) 
 		if opts.Session != c.info.Name {
 			return nil, invalid("session", "request targets a different session")
 		}
-		if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
+		if err := validateObservation(opts.WaitFor, opts.WaitForNew, opts.WaitForGone, opts.Settle, opts.Timeout, opts.Scrollback); err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
@@ -498,7 +501,7 @@ func (c *controller) dispatch(ctx context.Context, req rpcRequest) (any, error) 
 		if err != nil {
 			return nil, err
 		}
-		opts.WaitFor, opts.WaitForNew = "", ""
+		opts.WaitFor, opts.WaitForNew, opts.WaitForGone = "", "", ""
 		opts.Settle, opts.Timeout = 0, 0
 		_, err = c.client.Mouse(ctx, opts)
 		if err != nil {

@@ -416,12 +416,14 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		enter      bool
+		enterDelay time.Duration
 		text       string
 		jobID      string
-		settle     time.Duration
-		waitFor    string
-		waitForNew string
-		timeout    time.Duration
+		settle      time.Duration
+		waitFor     string
+		waitForNew  string
+		waitForGone string
+		timeout     time.Duration
 		scrollback int
 		styles     bool
 		maxBytes   int
@@ -478,10 +480,12 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 				Text:       literal,
 				JobID:      jobID,
 				Enter:      enter,
-				Settle:     settle,
-				WaitFor:    waitFor,
-				WaitForNew: waitForNew,
-				Timeout:    timeout,
+				EnterDelay: enterDelay,
+				Settle:      settle,
+				WaitFor:     waitFor,
+				WaitForNew:  waitForNew,
+				WaitForGone: waitForGone,
+				Timeout:     timeout,
 				Scrollback: scrollback,
 				Styles:     styles,
 				MaxBytes:   maxBytes,
@@ -507,9 +511,11 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&text, "text", "", "Send literal text, mutually exclusive with named keys")
 	cmd.Flags().StringVar(&jobID, "job-id", "", "Explicitly associate input with the owning running job")
 	cmd.Flags().BoolVar(&enter, "enter", false, "Append Enter keystroke after sending keys")
+	cmd.Flags().DurationVar(&enterDelay, "enter-delay", 0, "Pause between sending payload and trailing Enter key (e.g. 300ms)")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-send state")
+	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
@@ -524,37 +530,85 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 
 func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
-		jobID      string
-		button     string
-		double     bool
-		dragTo     string
-		settle     time.Duration
-		waitFor    string
-		waitForNew string
-		timeout    time.Duration
-		scrollback int
-		styles     bool
-		maxBytes   int
-		screenshot string
-		ruler      bool
-		region     string
-		scale      float64
-		format     string
+		jobID       string
+		button      string
+		double      bool
+		dragTo      string
+		matchExpr   string
+		matchIndex  int
+		offsetSpec  string
+		settle      time.Duration
+		waitFor     string
+		waitForNew  string
+		waitForGone string
+		timeout     time.Duration
+		scrollback  int
+		styles      bool
+		maxBytes    int
+		screenshot  string
+		ruler       bool
+		region      string
+		scale       float64
+		format      string
 	)
 
 	cmd := &cobra.Command{
-		Use:   "click <name> <col> <row>",
-		Short: "Click, double-click, or drag at 0-based (col, row) ruler coordinates using SGR 1006 mouse events",
-		Args:  cobra.ExactArgs(3),
+		Use:   "click <name> [<col> <row>]",
+		Short: "Click, double-click, or drag at 0-based (col, row) coordinates or a --match regex using SGR 1006 mouse events",
+		Args:  cobra.RangeArgs(1, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[0]
-			col, err := strconv.Atoi(args[1])
-			if err != nil {
-				return fmt.Errorf("invalid column coordinate %q: %w", args[1], err)
-			}
-			row, err := strconv.Atoi(args[2])
-			if err != nil {
-				return fmt.Errorf("invalid row coordinate %q: %w", args[2], err)
+			var (
+				col, row             int
+				offsetCol, offsetRow int
+				err                  error
+			)
+			hasMatch := cmd.Flags().Changed("match") && matchExpr != ""
+			if hasMatch {
+				if len(args) != 1 {
+					err := &app.Error{Code: "invalid_argument", Message: "match: cannot combine --match with positional <col> <row> coordinates"}
+					outputApplicationError(cmd, format, err)
+					return err
+				}
+				if matchIndex < 0 {
+					err := &app.Error{Code: "invalid_argument", Message: "index: must be nonnegative"}
+					outputApplicationError(cmd, format, err)
+					return err
+				}
+				if offsetSpec != "" {
+					parts := strings.Split(offsetSpec, ",")
+					if len(parts) != 2 {
+						err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("offset: invalid coordinate %q (expected <dx>,<dy>)", offsetSpec)}
+						outputApplicationError(cmd, format, err)
+						return err
+					}
+					offsetCol, err = strconv.Atoi(strings.TrimSpace(parts[0]))
+					if err != nil {
+						err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("offset: invalid column offset %q", parts[0])}
+						outputApplicationError(cmd, format, err)
+						return err
+					}
+					offsetRow, err = strconv.Atoi(strings.TrimSpace(parts[1]))
+					if err != nil {
+						err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("offset: invalid row offset %q", parts[1])}
+						outputApplicationError(cmd, format, err)
+						return err
+					}
+				}
+			} else {
+				if len(args) != 3 {
+					err := &app.Error{Code: "invalid_argument", Message: "click: provide either <col> <row> or --match <regex>"}
+					outputApplicationError(cmd, format, err)
+					return err
+				}
+				col, err = strconv.Atoi(args[1])
+				if err != nil {
+					return fmt.Errorf("invalid column coordinate %q: %w", args[1], err)
+				}
+				row, err = strconv.Atoi(args[2])
+				if err != nil {
+					return fmt.Errorf("invalid row coordinate %q: %w", args[2], err)
+				}
 			}
 			if double && dragTo != "" {
 				return fmt.Errorf("--double and --drag-to cannot be used together")
@@ -603,14 +657,19 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				Session:    session,
 				Action:     action,
 				Button:     tmux.MouseButton(button),
-				Col:        col,
-				Row:        row,
-				ToCol:      toCol,
+				Col:         col,
+				Row:         row,
+				Match:       matchExpr,
+				MatchIndex:  matchIndex,
+				OffsetCol:   offsetCol,
+				OffsetRow:   offsetRow,
+				ToCol:       toCol,
 				ToRow:      toRow,
-				Settle:     settle,
-				WaitFor:    waitFor,
-				WaitForNew: waitForNew,
-				Timeout:    timeout,
+				Settle:      settle,
+				WaitFor:     waitFor,
+				WaitForNew:  waitForNew,
+				WaitForGone: waitForGone,
+				Timeout:     timeout,
 				Scrollback: scrollback,
 				Styles:     styles,
 				MaxBytes:   maxBytes,
@@ -637,9 +696,13 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&button, "button", "left", "Mouse button to press (left, middle, right)")
 	cmd.Flags().BoolVar(&double, "double", false, "Perform a double-click at (col, row)")
 	cmd.Flags().StringVar(&dragTo, "drag-to", "", "Drag to destination coordinates formatted as <col>,<row>")
+	cmd.Flags().StringVar(&matchExpr, "match", "", "Click the visible viewport text matching this regular expression (mutually exclusive with <col> <row>)")
+	cmd.Flags().IntVar(&matchIndex, "index", 0, "0-based occurrence index when --match matches multiple times")
+	cmd.Flags().StringVar(&offsetSpec, "offset", "", "Cell offset <dx>,<dy> applied to the --match coordinate (default 0,0)")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-click state")
+	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
@@ -656,10 +719,11 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		jobID      string
 		lines      int
-		settle     time.Duration
-		waitFor    string
-		waitForNew string
-		timeout    time.Duration
+		settle      time.Duration
+		waitFor     string
+		waitForNew  string
+		waitForGone string
+		timeout     time.Duration
 		scrollback int
 		styles     bool
 		maxBytes   int
@@ -715,6 +779,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 				Settle:          settle,
 				WaitFor:         waitFor,
 				WaitForNew:      waitForNew,
+				WaitForGone:     waitForGone,
 				Timeout:         timeout,
 				Scrollback:      scrollback,
 				Styles:          styles,
@@ -743,6 +808,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-scroll state")
+	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
@@ -758,10 +824,11 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		waitDur    time.Duration
-		settle     time.Duration
-		waitFor    string
-		waitForNew string
-		timeout    time.Duration
+		settle      time.Duration
+		waitFor     string
+		waitForNew  string
+		waitForGone string
+		timeout     time.Duration
 		scrollback int
 		styles     bool
 		maxBytes   int
@@ -800,10 +867,11 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 			res, waitErr := app.NewWithConfig(client, cfg).Wait(cmd.Context(), tmux.WaitOptions{
 				Session:    session,
 				For:        waitDur,
-				Settle:     settle,
-				WaitFor:    waitFor,
-				WaitForNew: waitForNew,
-				Timeout:    timeout,
+				Settle:      settle,
+				WaitFor:     waitFor,
+				WaitForNew:  waitForNew,
+				WaitForGone: waitForGone,
+				Timeout:     timeout,
 				Scrollback: scrollback,
 				Styles:     styles,
 				MaxBytes:   maxBytes,
@@ -830,6 +898,7 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
+	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
@@ -844,19 +913,21 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 
 func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
-		settle     time.Duration
-		waitFor    string
-		waitForNew string
-		timeout    time.Duration
+		settle      time.Duration
+		waitFor     string
+		waitForNew  string
+		waitForGone string
+		timeout     time.Duration
 		scrollback int
 		styles     bool
 		maxBytes   int
 		cursor     string
-		screenshot string
-		ruler      bool
-		region     string
-		scale      float64
-		format     string
+		screenshot  string
+		ruler       bool
+		region      string
+		trim        bool
+		scale       float64
+		format      string
 	)
 
 	cmd := &cobra.Command{
@@ -880,8 +951,8 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			if cursor != "" {
-				hasShot := screenshot != "" || cmd.Flags().Changed("region") || cmd.Flags().Changed("scale") || cmd.Flags().Changed("ruler")
-				if err := app.ValidateContinuation(cursor, scrollback, waitFor, waitForNew, settle, styles, hasShot); err != nil {
+				hasShot := screenshot != "" || cmd.Flags().Changed("scale") || cmd.Flags().Changed("ruler")
+				if err := app.ValidateContinuation(cursor, scrollback, waitFor, waitForNew, waitForGone, settle, styles, trim, region, hasShot); err != nil {
 					outputApplicationError(cmd, format, err)
 					return err
 				}
@@ -898,11 +969,14 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 				Settle:      settle,
 				WaitFor:     waitFor,
 				WaitForNew:  waitForNew,
+				WaitForGone: waitForGone,
 				Timeout:     timeout,
 				Scrollback:  scrollback,
 				Styles:      styles,
 				MaxBytes:    maxBytes,
 				Cursor:      cursor,
+				Region:      region,
+				Trim:        trim,
 			})
 			if res != nil && res.RecordingError != "" && !strings.EqualFold(format, "json") {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "recording warning: %s\n", res.RecordingError)
@@ -925,13 +999,15 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
+	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
 	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
 	cmd.Flags().StringVar(&screenshot, "screenshot", "", "Save a PNG screenshot to the given file path (or \"auto\")")
 	cmd.Flags().BoolVar(&ruler, "ruler", false, "Draw row/column coordinate ruler on the screenshot")
-	cmd.Flags().StringVar(&region, "region", "", "Crop screenshot to 0-based cell region col,row,w,h (e.g. 10,5,40,12)")
+	cmd.Flags().StringVar(&region, "region", "", "Crop captured text (and optional screenshot) to 0-based cell region col,row,w,h (e.g. 0,0,80,36)")
+	cmd.Flags().BoolVar(&trim, "trim", false, "Drop blank lines and box-drawing/border-only lines from captured text")
 	cmd.Flags().Float64Var(&scale, "scale", 1.0, "Scale screenshot image dimensions by factor (0.25..4)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Opaque continuation cursor from a truncated capture response")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")

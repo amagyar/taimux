@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,10 @@ type MouseOptions struct {
 	Button          MouseButton
 	Col             int
 	Row             int
+	Match           string
+	MatchIndex      int
+	OffsetCol       int
+	OffsetRow       int
 	ToCol           int
 	ToRow           int
 	ScrollDirection ScrollDirection
@@ -50,10 +55,39 @@ type MouseOptions struct {
 	Settle          time.Duration
 	WaitFor         string
 	WaitForNew      string
+	WaitForGone     string
 	Timeout         time.Duration
 	Scrollback      int
 	Styles          bool
 	MaxBytes        int
+}
+
+// ResolveMatchCoords finds the matchIndex-th (0-based) regex match in viewportText
+// and returns its 0-based terminal cell (col, row) adjusted by (offsetCol, offsetRow).
+func ResolveMatchCoords(viewportText, pattern string, matchIndex, offsetCol, offsetRow int) (int, int, error) {
+	if strings.TrimSpace(pattern) == "" {
+		return 0, 0, fmt.Errorf("match pattern cannot be empty")
+	}
+	if matchIndex < 0 {
+		return 0, 0, fmt.Errorf("match_index must be nonnegative")
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid match regex %q: %w", pattern, err)
+	}
+	lines := strings.Split(viewportText, "\n")
+	seen := 0
+	for row, line := range lines {
+		matches := re.FindAllStringIndex(line, -1)
+		for _, loc := range matches {
+			if seen == matchIndex {
+				col := DisplayWidth(line[:loc[0]]) + offsetCol
+				return col, row + offsetRow, nil
+			}
+			seen++
+		}
+	}
+	return 0, 0, fmt.Errorf("match %q (index %d) not found in visible viewport", pattern, matchIndex)
 }
 
 // ValidateMouseBounds verifies that 0-based (Col, Row) and optional drag destination
@@ -182,9 +216,10 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 		opts.Action = MouseActionClick
 	}
 
-	seqs, err := FormatSGRMouseSequences(opts)
-	if err != nil {
-		return nil, err
+	if opts.WaitForGone != "" {
+		if _, err := compileMultilineRegex(opts.WaitForGone); err != nil {
+			return nil, fmt.Errorf("invalid --wait-for-gone regex %q: %w", opts.WaitForGone, err)
+		}
 	}
 
 	targetPane := "=" + session + ":"
@@ -206,7 +241,25 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 	cols, _ := strconv.Atoi(parts[0])
 	rows, _ := strconv.Atoi(parts[1])
 
+	if opts.Match != "" {
+		snap, err := c.captureSnapshot(ctx, session, false, 0, false)
+		if err != nil {
+			return nil, err
+		}
+		col, row, err := ResolveMatchCoords(snap.Text, opts.Match, opts.MatchIndex, opts.OffsetCol, opts.OffsetRow)
+		if err != nil {
+			return nil, err
+		}
+		opts.Col = col
+		opts.Row = row
+	}
+
 	if err := ValidateMouseBounds(opts, cols, rows); err != nil {
+		return nil, err
+	}
+
+	seqs, err := FormatSGRMouseSequences(opts)
+	if err != nil {
 		return nil, err
 	}
 
@@ -233,6 +286,7 @@ func (c *Client) Mouse(ctx context.Context, opts MouseOptions) (*CaptureResult, 
 		Settle:       opts.Settle,
 		WaitFor:      opts.WaitFor,
 		WaitForNew:   opts.WaitForNew,
+		WaitForGone:  opts.WaitForGone,
 		BaselineText: baselineText,
 		Timeout:      opts.Timeout,
 		Scrollback:   opts.Scrollback,
