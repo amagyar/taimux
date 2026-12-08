@@ -22,6 +22,25 @@ brew install taimux/tap/taimux
 go build -o taimux ./cmd/taimux
 ```
 
+### Verifying Release Artifacts
+
+GitHub Releases publish SHA-256 checksums (`checksums.txt`), per-archive SPDX SBOMs (`*.sbom.spdx.json`), and a keyless Sigstore cosign signature (`checksums.txt.sig`) and certificate (`checksums.txt.pem`):
+
+```bash
+# 1. Verify the keyless Sigstore cosign signature on checksums.txt
+cosign verify-blob \
+  --certificate checksums.txt.pem \
+  --signature checksums.txt.sig \
+  --certificate-identity-regexp '^https://github\.com/.+/.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  checksums.txt
+
+# 2. Verify downloaded release archives and SBOMs against checksums.txt
+shasum -a 256 -c checksums.txt --ignore-missing
+```
+
+For local snapshot builds without OIDC credentials, run `goreleaser release --snapshot --clean --skip=sign`.
+
 ## Session Management & Human Oversight Commands
 
 ```bash
