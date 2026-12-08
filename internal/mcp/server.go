@@ -201,13 +201,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		policy := sandbox.PolicyFromConfig(sbCfg, wd)
 		info, err := s.Service.Start(ctx, tmux.StartOptions{
-			Name:          args.Name,
-			Cols:          cols,
-			Rows:          rows,
-			WorkDir:       wd,
-			Command:       cmdSlice,
-			Keep:          args.Keep,
-			SandboxPolicy: policy,
+			Name:           args.Name,
+			Cols:           cols,
+			Rows:           rows,
+			WorkDir:        wd,
+			Command:        cmdSlice,
+			Keep:           args.Keep,
+			RequireWatcher: s.Config.MCP.RequireWatcher,
+			SandboxPolicy:  policy,
 		})
 		if err != nil {
 			return errorToolResult(err)

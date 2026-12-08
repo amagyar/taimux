@@ -28,6 +28,8 @@ type SessionInfo struct {
 	RecordingDir      string    `json:"recording_dir,omitempty"`
 	PaneDead          bool      `json:"pane_dead,omitempty"`
 	ExitCode          *int      `json:"exit_code,omitempty"`
+	Watchers          int       `json:"watchers"`
+	RequireWatcher    bool      `json:"require_watcher,omitempty"`
 }
 
 // StartOptions configures a new taimux session.
@@ -37,8 +39,9 @@ type StartOptions struct {
 	Rows          int
 	WorkDir       string
 	Command       []string
-	Keep          bool
-	SandboxPolicy sandbox.Policy
+	Keep           bool
+	RequireWatcher bool
+	SandboxPolicy  sandbox.Policy
 }
 
 // HasSession returns true if a session with the exact given name exists on the isolated socket.

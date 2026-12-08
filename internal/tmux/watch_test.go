@@ -82,6 +82,23 @@ func TestConfigureWatchModeAndEmergencyKillBinding(t *testing.T) {
 		t.Fatalf("expected a private watch binding to the literal-identity termination helper, got:\n%s", bindings)
 	}
 
+	// Verify escape-sequence hardening options are applied on watch setup.
+	setClipboard, stderr, err := client.run(ctx, false, "show-options", "-s", "-v", "set-clipboard")
+	if err != nil {
+		t.Fatalf("show-options set-clipboard failed: %v (%s)", err, stderr)
+	}
+	if strings.TrimSpace(setClipboard) != "off" {
+		t.Errorf("expected set-clipboard=off, got %q", strings.TrimSpace(setClipboard))
+	}
+	watchTarget := client.watchSessionTarget(ctx, "watched")
+	if allowPassthrough, ptStderr, ptErr := client.run(ctx, false, "show-options", "-t", watchTarget, "-v", "allow-passthrough"); ptErr == nil {
+		if strings.TrimSpace(allowPassthrough) != "off" {
+			t.Errorf("expected allow-passthrough=off, got %q", strings.TrimSpace(allowPassthrough))
+		}
+	} else if !isUnsupportedTmuxOption(ptStderr) {
+		t.Fatalf("show-options allow-passthrough failed unexpectedly: %v (%s)", ptErr, ptStderr)
+	}
+
 	// Verify CleanupWatchMode unbinds C-k and turns status HUD off
 	if err := client.CleanupWatchMode(ctx, "watched"); err != nil {
 		t.Fatalf("CleanupWatchMode failed: %v", err)
@@ -299,13 +316,29 @@ func TestMultiSessionWatchPreservesKillSwitchUntilLastWatcherDetaches(t *testing
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if client.hasReadOnlyWatchers(ctx) {
+		if wc, _ := client.WatcherCount(ctx, "term1"); wc > 0 {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if !client.hasReadOnlyWatchers(ctx) {
-		t.Fatalf("expected term1 read-only watcher to be active")
+	wc, err := client.WatcherCount(ctx, "term1")
+	if err != nil || wc != 1 {
+		t.Fatalf("expected term1 WatcherCount=1, got %d (err=%v)", wc, err)
+	}
+	if wc2, err := client.WatcherCount(ctx, "term2"); err != nil || wc2 != 0 {
+		t.Fatalf("expected term2 WatcherCount=0, got %d (err=%v)", wc2, err)
+	}
+	// Verify List populates Watchers per session.
+	sessions, err := client.List(ctx)
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	gotWatchers := map[string]int{}
+	for _, s := range sessions {
+		gotWatchers[s.Name] = s.Watchers
+	}
+	if gotWatchers["term1"] != 1 || gotWatchers["term2"] != 0 {
+		t.Fatalf("expected List Watchers term1=1 term2=0, got %+v", gotWatchers)
 	}
 
 	// Simulate term2 watcher detaching/cleaning up while term1 is still being watched
@@ -325,8 +358,14 @@ func TestMultiSessionWatchPreservesKillSwitchUntilLastWatcherDetaches(t *testing
 	// Now detach the last viewer and remove only that session's unused table.
 	roCancel()
 	_ = roCmd.Wait()
-	for i := 0; i < 20 && client.hasReadOnlyWatchers(ctx); i++ {
+	for i := 0; i < 20; i++ {
+		if wc, _ := client.WatcherCount(ctx, "term1"); wc == 0 {
+			break
+		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	if wc, _ := client.WatcherCount(ctx, "term1"); wc != 0 {
+		t.Fatalf("expected term1 WatcherCount=0 after detach, got %d", wc)
 	}
 	if err := client.CleanupWatchMode(ctx, "term1"); err != nil {
 		t.Fatalf("CleanupWatchMode(term1) failed: %v", err)
@@ -629,5 +668,131 @@ func TestFormatWatchHUDProtectionBadges(t *testing.T) {
 				t.Fatalf("expected EMERGENCY KILL in right HUD: %q", right)
 			}
 		}
+	}
+}
+
+func TestNativeWatchEmergencyKillFailureReattaches(t *testing.T) {
+	requireUnixSocket(t)
+	c, err := NewClient("", fmt.Sprintf("taimux-watch-reattach-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { _ = c.KillAll(ctx) })
+
+	buildWatchHelper(t, c)
+	realBin := c.helperBinary
+
+	work := t.TempDir()
+	killMarker := filepath.Join(work, "kill-attempted")
+	wrapperPath := filepath.Join(work, "taimux-failing-kill")
+	wrapperScript := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "__watch-kill" ]; then
+    touch %s
+    echo "simulated emergency kill failure" >&2
+    exit 1
+  fi
+done
+exec %s "$@"
+`, shellQuote(killMarker), shellQuote(realBin))
+	if err := os.WriteFile(wrapperPath, []byte(wrapperScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c.helperBinary = wrapperPath
+
+	if _, err := c.Start(ctx, StartOptions{Name: "stuck", Command: []string{"/bin/sh"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ConfigureWatchMode(ctx, "stuck"); err != nil {
+		t.Fatal(err)
+	}
+
+	ptyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := watchScriptCommand(ptyCtx, c, "stuck", true)
+	cmd.Env = append(cleanTmuxEnv(os.Environ()), "TERM=xterm-256color")
+	outFile, err := os.Create(filepath.Join(work, "watch-out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outFile.Close()
+	cmd.Stdout, cmd.Stderr = outFile, outFile
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	var watchErr error
+	go func() { watchErr = cmd.Wait(); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+
+	waitForWatcher := func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			out, _, _ := listTestWatchClients(ctx, c, "stuck", "#{client_control_mode} #{client_readonly} #{client_key_table}")
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				if strings.HasPrefix(line, "0 1 taimux-watch-") {
+					return
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		data, _ := os.ReadFile(outFile.Name())
+		t.Fatalf("watcher did not attach to stuck session; output=%q", string(data))
+	}
+
+	// 1. Wait for initial watch attach.
+	waitForWatcher()
+
+	// 2. Press Ctrl+K; wrapper fails __watch-kill and should re-attach watcher.
+	if _, err := in.Write([]byte{0x0b}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait until the kill attempt marker exists.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(killMarker); err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, err := os.Stat(killMarker); err != nil {
+		t.Fatalf("expected __watch-kill to be invoked on Ctrl+K")
+	}
+
+	// 3. Session must still exist and watcher must re-attach without exiting.
+	waitForWatcher()
+	select {
+	case <-finished:
+		data, _ := os.ReadFile(outFile.Name())
+		t.Fatalf("watcher exited instead of re-attaching after failed kill: err=%v output=%q", watchErr, string(data))
+	default:
+	}
+	if !c.HasSession(ctx, "stuck") {
+		t.Fatal("session disappeared despite simulated kill failure")
+	}
+	data, _ := os.ReadFile(outFile.Name())
+	if !strings.Contains(string(data), "Emergency termination failed for session stuck") {
+		t.Fatalf("expected actionable failure message in watcher output, got: %q", string(data))
+	}
+
+	// 4. Re-attached watcher can still detach cleanly with Ctrl+B d.
+	if _, err := in.Write([]byte{0x02, 'd'}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+		if watchErr != nil {
+			t.Fatalf("re-attached watcher detach failed: %v", watchErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("re-attached watcher did not exit on Ctrl+B d")
 	}
 }

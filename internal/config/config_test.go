@@ -272,4 +272,41 @@ sandbox:
 			}
 		})
 	}
+
+	// Project config can tighten mcp.require_watcher (false -> true), but cannot weaken (true -> false).
+	tightDir := filepath.Join(tmpDir, "trusted-require-watcher-tight")
+	if err := os.MkdirAll(tightDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustDir(tightDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tightDir, ".taimux.yaml"), []byte("mcp:\n  require_watcher: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tightCfg, err := LoadFromPaths(globalPath, tightDir, nil)
+	if err != nil {
+		t.Fatalf("expected tightening mcp.require_watcher to succeed, got %v", err)
+	}
+	if !tightCfg.MCP.RequireWatcher {
+		t.Fatalf("expected tightened mcp.require_watcher=true")
+	}
+
+	globalStrict := filepath.Join(tmpDir, "global-require-watcher.yaml")
+	if err := os.WriteFile(globalStrict, []byte("mcp:\n  require_watcher: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	weakDir := filepath.Join(tmpDir, "trusted-require-watcher-weak")
+	if err := os.MkdirAll(weakDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustDir(weakDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(weakDir, ".taimux.yaml"), []byte("mcp:\n  require_watcher: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFromPaths(globalStrict, weakDir, nil); err == nil {
+		t.Fatalf("expected policy violation when project config disables global mcp.require_watcher")
+	}
 }

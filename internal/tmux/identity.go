@@ -46,6 +46,7 @@ func (c *Client) Session(ctx context.Context, name string) (*SessionInfo, error)
 			info.PolicyVersion = b.record.PolicyVersion
 			info.ExecutionMode = b.record.effectiveExecutionMode()
 			info.CleanupScope = b.record.effectiveCleanupScope()
+			info.RequireWatcher = b.record.RequireWatcher
 			info.Protection = "unrestricted"
 			if b.record.Protected {
 				info.Protection = "protected"
@@ -60,6 +61,9 @@ func (c *Client) Session(ctx context.Context, name string) (*SessionInfo, error)
 			}
 			sum := sha256.Sum256([]byte(out))
 			info.ID = "legacy-" + hex.EncodeToString(sum[:16])
+		}
+		if wc, wcErr := b.WatcherCount(ctx, name); wcErr == nil {
+			info.Watchers = wc
 		}
 		return &info, nil
 	}

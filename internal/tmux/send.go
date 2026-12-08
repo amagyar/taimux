@@ -79,6 +79,7 @@ type CaptureResult struct {
 	ScreenshotHeight  int                `json:"screenshot_height,omitempty"`
 	RecordingError    string             `json:"recording_error,omitempty"`
 	Protection        string             `json:"protection,omitempty"`
+	Watchers          int                `json:"watchers"`
 	PaneDead          bool               `json:"pane_dead,omitempty"`
 	ExitCode          *int               `json:"exit_code,omitempty"`
 

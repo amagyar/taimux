@@ -26,6 +26,7 @@ type Config struct {
 type MCPConfig struct {
 	AllowImageOverride bool `yaml:"allow_image_override" json:"allow_image_override"`
 	AllowKillAll       bool `yaml:"allow_kill_all" json:"allow_kill_all"`
+	RequireWatcher     bool `yaml:"require_watcher" json:"require_watcher"`
 }
 
 // ConfigProvenance records which config files were discovered, trusted, or ignored.
@@ -264,6 +265,7 @@ type projectFileConfig struct {
 	MCP *struct {
 		AllowImageOverride *bool `yaml:"allow_image_override"`
 		AllowKillAll       *bool `yaml:"allow_kill_all"`
+		RequireWatcher     *bool `yaml:"require_watcher"`
 	} `yaml:"mcp"`
 }
 
@@ -295,6 +297,12 @@ func mergeTrustedProjectConfig(cfg *Config, path string, workDir string) error {
 		}
 		if proj.MCP.AllowKillAll != nil && *proj.MCP.AllowKillAll && !cfg.MCP.AllowKillAll {
 			return &PolicyError{Field: "mcp.allow_kill_all", Message: "project config cannot enable mcp.allow_kill_all"}
+		}
+		if proj.MCP.RequireWatcher != nil {
+			if cfg.MCP.RequireWatcher && !*proj.MCP.RequireWatcher {
+				return &PolicyError{Field: "mcp.require_watcher", Message: "project config cannot disable global mcp.require_watcher"}
+			}
+			cfg.MCP.RequireWatcher = *proj.MCP.RequireWatcher
 		}
 	}
 

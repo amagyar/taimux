@@ -174,6 +174,9 @@ func (s *Service) Submit(ctx context.Context, opts SubmitOptions) (*Job, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkWatcherGate(info); err != nil {
+		return nil, err
+	}
 	var job Job
 	if err = s.rpc(ctx, info, "submit", opts, &job); err != nil {
 		return nil, err

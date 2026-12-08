@@ -104,6 +104,7 @@ func (c *Client) Start(ctx context.Context, opts StartOptions) (*SessionInfo, er
 		Transport:        transportNative,
 		TransportVersion: transportVersionV1,
 		Protected:        opts.SandboxPolicy.Enabled,
+		RequireWatcher:   opts.RequireWatcher,
 		PolicyVersion:    policyVersion,
 	}
 	b := raw
@@ -302,7 +303,11 @@ func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
 			result[i].Protection = "unrestricted"
 			result[i].ExecutionMode = rec.effectiveExecutionMode()
 			result[i].CleanupScope = rec.effectiveCleanupScope()
+			result[i].RequireWatcher = rec.RequireWatcher
 			seen[rec.Name] = true
+		}
+		if wc, wcErr := raw.WatcherCount(ctx, result[i].Name); wcErr == nil {
+			result[i].Watchers = wc
 		}
 	}
 	for name, rec := range r.Sessions {
@@ -330,6 +335,10 @@ func (c *Client) List(ctx context.Context) ([]SessionInfo, error) {
 				info.Protection = "protected"
 				info.ExecutionMode = rec.effectiveExecutionMode()
 				info.CleanupScope = rec.effectiveCleanupScope()
+				info.RequireWatcher = rec.RequireWatcher
+				if wc, wcErr := b.WatcherCount(ctx, name); wcErr == nil {
+					info.Watchers = wc
+				}
 				result = append(result, info)
 			}
 		}
@@ -644,6 +653,7 @@ func (c *Client) startContainedLocked(ctx context.Context, opts StartOptions, r 
 		CleanupScope:     CleanupScopeContainer,
 		PolicyVersion:    policyVersion,
 		Protected:        true,
+		RequireWatcher:   opts.RequireWatcher,
 		Driver:           adapter.Engine,
 		Runtime: &containerRuntime{
 			Engine:         adapter.Engine,

@@ -203,6 +203,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 		recordEnable       bool
 		recordDir          string
 		keep               bool
+		requireWatcher     bool
 		format             string
 	)
 
@@ -263,13 +264,14 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 
 			policy := sandbox.PolicyFromConfig(cfg.Sandbox, workDir)
 			info, err := app.NewWithConfig(client, cfg).Start(cmd.Context(), tmux.StartOptions{
-				Name:          name,
-				Cols:          cfg.Viewport.Cols,
-				Rows:          cfg.Viewport.Rows,
-				WorkDir:       workDir,
-				Command:       sessionCmd,
-				Keep:          keep,
-				SandboxPolicy: policy,
+				Name:           name,
+				Cols:           cfg.Viewport.Cols,
+				Rows:           cfg.Viewport.Rows,
+				WorkDir:        workDir,
+				Command:        sessionCmd,
+				Keep:           keep,
+				RequireWatcher: requireWatcher,
+				SandboxPolicy:  policy,
 			})
 			if err != nil {
 				return err
@@ -305,6 +307,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&recordEnable, "record", false, "Enable opt-in flight recording (events.jsonl + differential PNG frames)")
 	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
 	cmd.Flags().BoolVar(&keep, "keep", false, "Keep pane open after process exits (remain-on-exit) so final screen and exit code remain inspectable")
+	cmd.Flags().BoolVar(&requireWatcher, "require-watcher", false, "Require an active read-only human watcher before allowing exec, send, or job submission")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -342,7 +345,7 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tSTATUS\tMODE\tPROTECTION\tCLEANUP\tCOMMAND\tCREATED")
+			_, _ = fmt.Fprintln(tw, "NAME\tVIEWPORT\tSTATUS\tWATCHERS\tMODE\tPROTECTION\tCLEANUP\tCOMMAND\tCREATED")
 			for _, s := range sessions {
 				status := "running"
 				if s.PaneDead {
@@ -360,8 +363,8 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 				if scope == "" {
 					scope = "process_tree"
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					s.Name, s.Cols, s.Rows, status, mode, s.Protection, scope, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
+				_, _ = fmt.Fprintf(tw, "%s\t%dx%d\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+					s.Name, s.Cols, s.Rows, status, s.Watchers, mode, s.Protection, scope, s.ForegroundCommand, s.CreatedAt.Format("2006-01-02T15:04:05Z"))
 			}
 			return tw.Flush()
 		},

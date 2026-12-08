@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -169,4 +171,173 @@ func TestMCPPolicyCeilingAndCaptureProtection(t *testing.T) {
 	if capObj.Protection != "unrestricted" {
 		t.Fatalf("expected capture protection='unrestricted', got %q", capObj.Protection)
 	}
+	var capMap map[string]any
+	if err := json.Unmarshal([]byte(capRes.Content[0].Text), &capMap); err != nil {
+		t.Fatal(err)
+	}
+	if w, ok := capMap["watchers"]; !ok || w != float64(0) {
+		t.Fatalf("expected capture JSON to report watchers=0, got %+v (%s)", w, capRes.Content[0].Text)
+	}
+
+	listParams, _ := json.Marshal(map[string]any{"name": "taimux_list", "arguments": map[string]any{}})
+	listRes := liveSrv.HandleRequest(ctx, Request{JSONRPC: "2.0", ID: json.RawMessage(`5`), Method: "tools/call", Params: listParams}).Result.(CallToolResult)
+	if listRes.IsError {
+		t.Fatalf("list failed: %+v", listRes)
+	}
+	var listItems []map[string]any
+	if err := json.Unmarshal([]byte(listRes.Content[0].Text), &listItems); err != nil {
+		t.Fatal(err)
+	}
+	if len(listItems) != 1 {
+		t.Fatalf("expected 1 session in list, got %d", len(listItems))
+	}
+	if w, ok := listItems[0]["watchers"]; !ok || w != float64(0) {
+		t.Fatalf("expected list JSON to report watchers=0, got %+v (%s)", w, listRes.Content[0].Text)
+	}
+}
+
+func TestMCPRequireWatcherGateEndToEnd(t *testing.T) {
+	requireUnixSocketForMCP(t)
+	ctx := context.Background()
+	socket := fmt.Sprintf("taimux-mcp-wgate-%d", time.Now().UnixNano())
+	client, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.KillAll(ctx) })
+
+	cfg := config.Default()
+	cfg.MCP.RequireWatcher = true
+	srv := NewServer(cfg, client)
+
+	callTool := func(id int, name string, args map[string]any) CallToolResult {
+		t.Helper()
+		params, _ := json.Marshal(map[string]any{"name": name, "arguments": args})
+		resp := srv.HandleRequest(ctx, Request{JSONRPC: "2.0", ID: json.RawMessage(fmt.Sprintf("%d", id)), Method: "tools/call", Params: params})
+		res, ok := resp.Result.(CallToolResult)
+		if !ok {
+			t.Fatalf("%s unexpected response: %+v", name, resp)
+		}
+		return res
+	}
+
+	assertNoWatcher := func(t *testing.T, res CallToolResult, label string) {
+		t.Helper()
+		if !res.IsError || len(res.Content) == 0 {
+			t.Fatalf("%s expected no_watcher error, got %+v", label, res)
+		}
+		var errObj struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].Text), &errObj); err != nil {
+			t.Fatalf("%s unmarshal error: %v (%s)", label, err, res.Content[0].Text)
+		}
+		if errObj.Code != "no_watcher" {
+			t.Fatalf("%s expected code=no_watcher, got %+v (%s)", label, errObj, res.Content[0].Text)
+		}
+	}
+
+	// 1. Start session with mcp.require_watcher: true.
+	if res := callTool(1, "taimux_start", map[string]any{"name": "gated", "command": "/bin/sh"}); res.IsError {
+		t.Fatalf("start gated failed: %+v", res)
+	}
+
+	// 2. Without any watcher, exec, send, and job_submit MUST all fail with no_watcher.
+	assertNoWatcher(t, callTool(2, "taimux_exec", map[string]any{"name": "gated", "command": "echo SHOULD_NOT_RUN_EXEC"}), "exec unwatched")
+	assertNoWatcher(t, callTool(3, "taimux_send", map[string]any{"name": "gated", "text": "echo SHOULD_NOT_RUN_SEND", "enter": true}), "send unwatched")
+	assertNoWatcher(t, callTool(4, "taimux_job_submit", map[string]any{"name": "gated", "command": "echo SHOULD_NOT_RUN_JOB"}), "job_submit unwatched")
+
+	// Verify none of the rejected inputs reached the pane.
+	capUnwatched := callTool(5, "taimux_capture", map[string]any{"name": "gated"})
+	if capUnwatched.IsError {
+		t.Fatalf("capture unwatched failed: %+v", capUnwatched)
+	}
+	if strings.Contains(capUnwatched.Content[0].Text, "SHOULD_NOT_RUN") {
+		t.Fatalf("rejected input leaked into pane: %s", capUnwatched.Content[0].Text)
+	}
+
+	// 3. Attach a real read-only human watcher.
+	if err := client.ConfigureWatchMode(ctx, "gated"); err != nil {
+		t.Fatalf("ConfigureWatchMode failed: %v", err)
+	}
+	roCtx, roCancel := context.WithCancel(ctx)
+	defer roCancel()
+	attachArgs := append([]string{client.Binary}, client.BuildAttachArgs("gated", true)...)
+	var roCmd *exec.Cmd
+	if runtime.GOOS == "linux" {
+		quoted := make([]string, len(attachArgs))
+		for i, a := range attachArgs {
+			quoted[i] = "'" + strings.ReplaceAll(a, "'", "'\\''") + "'"
+		}
+		roCmd = exec.CommandContext(roCtx, "script", "-q", "-c", strings.Join(quoted, " "), "/dev/null")
+	} else {
+		roCmd = exec.CommandContext(roCtx, "script", append([]string{"-q", "/dev/null"}, attachArgs...)...)
+	}
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TMUX=") && !strings.HasPrefix(kv, "TMUX_PANE=") {
+			env = append(env, kv)
+		}
+	}
+	roCmd.Env = append(env, "TERM=xterm-256color")
+	roStdin, err := roCmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer roStdin.Close()
+	if err := roCmd.Start(); err != nil {
+		t.Fatalf("start watcher failed: %v", err)
+	}
+	defer func() {
+		roCancel()
+		_ = roCmd.Wait()
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if wc, _ := client.WatcherCount(ctx, "gated"); wc >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if wc, err := client.WatcherCount(ctx, "gated"); err != nil || wc < 1 {
+		t.Fatalf("expected watcher count >= 1, got %d (err=%v)", wc, err)
+	}
+
+	// 4. Verify list and capture report watchers >= 1, and exec/send/job_submit all succeed.
+	listRes := callTool(6, "taimux_list", map[string]any{})
+	var listItems []map[string]any
+	if err := json.Unmarshal([]byte(listRes.Content[0].Text), &listItems); err != nil || len(listItems) != 1 || listItems[0]["watchers"] != float64(1) {
+		t.Fatalf("expected list watchers=1, got %s", listRes.Content[0].Text)
+	}
+	capWatched := callTool(7, "taimux_capture", map[string]any{"name": "gated"})
+	var capMap map[string]any
+	if err := json.Unmarshal([]byte(capWatched.Content[0].Text), &capMap); err != nil || capMap["watchers"] != float64(1) {
+		t.Fatalf("expected capture watchers=1, got %s", capWatched.Content[0].Text)
+	}
+
+	execRes := callTool(8, "taimux_exec", map[string]any{"name": "gated", "command": "echo WATCHED_EXEC_OK"})
+	if execRes.IsError || !strings.Contains(execRes.Content[0].Text, "WATCHED_EXEC_OK") {
+		t.Fatalf("expected watched exec to succeed, got %+v", execRes)
+	}
+	sendRes := callTool(9, "taimux_send", map[string]any{"name": "gated", "text": "echo WATCHED_SEND_OK", "enter": true, "wait_for": "WATCHED_SEND_OK"})
+	if sendRes.IsError || !strings.Contains(sendRes.Content[0].Text, "WATCHED_SEND_OK") {
+		t.Fatalf("expected watched send to succeed, got %+v", sendRes)
+	}
+	jobRes := callTool(10, "taimux_job_submit", map[string]any{"name": "gated", "command": "echo WATCHED_JOB_OK"})
+	if jobRes.IsError || !strings.Contains(jobRes.Content[0].Text, `"job_id"`) {
+		t.Fatalf("expected watched job_submit to succeed, got %+v", jobRes)
+	}
+
+	// 5. Detach watcher -> send is rejected again with no_watcher.
+	roCancel()
+	_ = roCmd.Wait()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if wc, _ := client.WatcherCount(ctx, "gated"); wc == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	assertNoWatcher(t, callTool(11, "taimux_send", map[string]any{"name": "gated", "text": "echo AFTER_DETACH", "enter": true}), "send after detach")
 }

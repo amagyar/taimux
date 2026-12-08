@@ -111,3 +111,26 @@ func TestCLIMixedPolicyNamespace(t *testing.T) {
 		t.Fatal("namespace cleanup affected a different namespace")
 	}
 }
+
+func TestCLIRequireWatcherFlag(t *testing.T) {
+	requireUnixSocketForCLI(t)
+	socket := fmt.Sprintf("taimux-cli-wgate-%d", time.Now().UnixNano())
+	c, err := tmux.NewClient("", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { _ = c.KillAll(ctx) })
+
+	if _, _, err := executeCLI("--socket", socket, "start", "gated", "--require-watcher", "--", "/bin/sh"); err != nil {
+		t.Fatalf("start --require-watcher failed: %v", err)
+	}
+	_, stderr, err := executeCLI("--socket", socket, "exec", "gated", "echo hi")
+	if err == nil {
+		t.Fatalf("expected exec on unwatched --require-watcher session to fail")
+	}
+	combined := err.Error() + "\n" + stderr
+	if !strings.Contains(combined, "no_watcher") && !strings.Contains(combined, "requires an active read-only human watcher") {
+		t.Fatalf("expected no_watcher error, got: %s", combined)
+	}
+}

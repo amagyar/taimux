@@ -89,6 +89,148 @@ func (f *watchInputFilter) ProcessByte(b byte) watchInputAction {
 	}
 }
 
+type oscSanitizeState int
+
+const (
+	oscStateNormal oscSanitizeState = iota
+	oscStateESC
+	oscStateParam
+	oscStateDrop
+	oscStateDropESC
+)
+
+// oscSanitizingWriter strips OSC 52 (clipboard) and OSC 8 (hyperlink) sequences
+// from a terminal output stream across arbitrary Write chunk boundaries while
+// passing all other ANSI/UTF-8 bytes through without buffering delay.
+type oscSanitizingWriter struct {
+	dst     io.Writer
+	state   oscSanitizeState
+	pending []byte
+}
+
+func newOSCSanitizingWriter(dst io.Writer) *oscSanitizingWriter {
+	return &oscSanitizingWriter{dst: dst}
+}
+
+func isBlockedOSCCode(code []byte) bool {
+	return string(code) == "52" || string(code) == "8"
+}
+
+func (w *oscSanitizingWriter) Write(p []byte) (int, error) {
+	out := make([]byte, 0, len(p))
+	for _, b := range p {
+		switch w.state {
+		case oscStateNormal:
+			if b == 0x1b {
+				w.state = oscStateESC
+			} else {
+				out = append(out, b)
+			}
+		case oscStateESC:
+			switch b {
+			case ']':
+				w.pending = append(w.pending[:0], 0x1b, ']')
+				w.state = oscStateParam
+			case 0x1b:
+				out = append(out, 0x1b)
+			default:
+				out = append(out, 0x1b, b)
+				w.state = oscStateNormal
+			}
+		case oscStateParam:
+			switch {
+			case b >= '0' && b <= '9':
+				w.pending = append(w.pending, b)
+				if len(w.pending) > 10 { // ESC ] + >8 digits: not 52 or 8
+					out = append(out, w.pending...)
+					w.pending = w.pending[:0]
+					w.state = oscStateNormal
+				}
+			case b == ';':
+				if isBlockedOSCCode(w.pending[2:]) {
+					w.pending = w.pending[:0]
+					w.state = oscStateDrop
+				} else {
+					out = append(out, w.pending...)
+					out = append(out, b)
+					w.pending = w.pending[:0]
+					w.state = oscStateNormal
+				}
+			case b == 0x07: // BEL
+				if isBlockedOSCCode(w.pending[2:]) {
+					w.pending = w.pending[:0]
+				} else {
+					out = append(out, w.pending...)
+					out = append(out, b)
+					w.pending = w.pending[:0]
+				}
+				w.state = oscStateNormal
+			case b == 0x1b:
+				if isBlockedOSCCode(w.pending[2:]) {
+					w.pending = w.pending[:0]
+					w.state = oscStateDropESC
+				} else {
+					out = append(out, w.pending...)
+					w.pending = w.pending[:0]
+					w.state = oscStateESC
+				}
+			default:
+				out = append(out, w.pending...)
+				out = append(out, b)
+				w.pending = w.pending[:0]
+				w.state = oscStateNormal
+			}
+		case oscStateDrop:
+			switch b {
+			case 0x07, 0x18, 0x1a: // BEL, CAN, SUB
+				w.state = oscStateNormal
+			case 0x1b:
+				w.state = oscStateDropESC
+			}
+		case oscStateDropESC:
+			switch b {
+			case '\\': // ST (ESC \)
+				w.state = oscStateNormal
+			case ']': // Nested/unterminated OSC followed by a new OSC
+				w.pending = append(w.pending[:0], 0x1b, ']')
+				w.state = oscStateParam
+			case 0x1b:
+				// Stay in oscStateDropESC
+			default:
+				// Unterminated blocked OSC aborted by a new ESC sequence
+				out = append(out, 0x1b, b)
+				w.state = oscStateNormal
+			}
+		}
+	}
+	if len(out) > 0 {
+		if _, err := w.dst.Write(out); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+// Flush emits any buffered non-blocked prefix bytes at end-of-stream.
+func (w *oscSanitizingWriter) Flush() error {
+	var rem []byte
+	switch w.state {
+	case oscStateESC:
+		rem = []byte{0x1b}
+	case oscStateParam:
+		if !isBlockedOSCCode(w.pending[2:]) {
+			rem = append(rem, w.pending...)
+		}
+	}
+	w.state = oscStateNormal
+	w.pending = w.pending[:0]
+	if len(rem) > 0 {
+		_, err := w.dst.Write(rem)
+		return err
+	}
+	return nil
+}
+
 func (c *Client) configureContainedWatchHUD(ctx context.Context, name string) error {
 	hudLeft, hudRight := formatWatchHUD(c.watchProtection(), false)
 	cmds := [][]string{
@@ -132,6 +274,11 @@ func (c *Client) attachContained(ctx context.Context, opts AttachOptions) error 
 		if err := c.configureContainedWatchHUD(ctx, name); err != nil {
 			return err
 		}
+		releaseWatcher, err := c.registerContainedWatcher(capturedRec.ID)
+		if err != nil {
+			return fmt.Errorf("register contained watcher: %w", err)
+		}
+		defer releaseWatcher()
 	}
 
 	stdin := opts.Stdin
@@ -235,11 +382,21 @@ func (c *Client) attachContained(ctx context.Context, opts AttachOptions) error 
 	}()
 
 	// Copy PTY output (data only — never interpreted as host commands) to stdout.
+	// In watch mode, strip OSC 52 (clipboard) and OSC 8 (hyperlink) sequences.
+	outWriter := stdout
+	var oscFilter *oscSanitizingWriter
+	if opts.Watch {
+		oscFilter = newOSCSanitizingWriter(stdout)
+		outWriter = oscFilter
+	}
 	var outWg sync.WaitGroup
 	outWg.Add(1)
 	go func() {
 		defer outWg.Done()
-		_, _ = io.Copy(stdout, ptm)
+		_, _ = io.Copy(outWriter, ptm)
+		if oscFilter != nil {
+			_ = oscFilter.Flush()
+		}
 	}()
 
 	emergencyTriggered := make(chan struct{}, 1)

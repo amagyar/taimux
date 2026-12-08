@@ -66,6 +66,7 @@ type sessionRecord struct {
 	Endpoint         string            `json:"endpoint,omitempty"`
 	PolicyVersion    int               `json:"policy_version"`
 	Protected        bool              `json:"protected"`
+	RequireWatcher   bool              `json:"require_watcher,omitempty"`
 	Legacy           bool              `json:"legacy,omitempty"`
 	Driver           string            `json:"driver,omitempty"`
 	Server           processIdentity   `json:"server,omitempty"`

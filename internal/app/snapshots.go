@@ -45,6 +45,7 @@ type cachedSnapshot struct {
 	CursorVisible     bool               `json:"cursor_visible"`
 	ForegroundCommand string             `json:"foreground_command"`
 	Protection        string             `json:"protection,omitempty"`
+	Watchers          int                `json:"watchers"`
 	PaneDead          bool               `json:"pane_dead,omitempty"`
 	ExitCode          *int               `json:"exit_code,omitempty"`
 	Text              string             `json:"text"`
@@ -143,6 +144,7 @@ func retainSnapshotText(res *tmux.CaptureResult, maxRetained int) cachedSnapshot
 		CursorVisible:     res.CursorVisible,
 		ForegroundCommand: res.ForegroundCommand,
 		Protection:        res.Protection,
+		Watchers:          res.Watchers,
 		PaneDead:          res.PaneDead,
 		ExitCode:          res.ExitCode,
 		Text:              res.Text,
@@ -480,6 +482,7 @@ func (s *Service) ContinueCapture(ctx context.Context, sessionName, cursor strin
 		CursorVisible:     snap.CursorVisible,
 		ForegroundCommand: snap.ForegroundCommand,
 		Protection:        snap.Protection,
+		Watchers:          snap.Watchers,
 		PaneDead:          snap.PaneDead,
 		ExitCode:          snap.ExitCode,
 		Text:              pageText,

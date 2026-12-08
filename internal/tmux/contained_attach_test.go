@@ -56,6 +56,180 @@ func TestWatchInputFilterStateMachine(t *testing.T) {
 	}
 }
 
+func TestOSCSanitizingWriter(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "normal ANSI SGR and CSI passthrough",
+			input: "hello \x1b[31mred\x1b[0m \x1b[2J\x1b[Hworld",
+			want:  "hello \x1b[31mred\x1b[0m \x1b[2J\x1b[Hworld",
+		},
+		{
+			name:  "benign OSC 0 title passthrough",
+			input: "before\x1b]0;window title\x07after",
+			want:  "before\x1b]0;window title\x07after",
+		},
+		{
+			name:  "strip OSC 52 terminated by BEL",
+			input: "A\x1b]52;c;SGVsbG8=\x07B",
+			want:  "AB",
+		},
+		{
+			name:  "strip OSC 52 terminated by ST",
+			input: "A\x1b]52;c;SGVsbG8=\x1b\\B",
+			want:  "AB",
+		},
+		{
+			name:  "strip OSC 8 hyperlink with BEL and ST",
+			input: "click \x1b]8;;https://evil.example\x07here\x1b]8;;\x1b\\ now",
+			want:  "click here now",
+		},
+		{
+			name:  "nested OSC inside unterminated OSC 52",
+			input: "X\x1b]52;c;abc\x1b]8;;https://evil\x07Y\x1b]0;ok\x07Z",
+			want:  "XY\x1b]0;ok\x07Z",
+		},
+		{
+			name:  "malformed unterminated OSC 52 followed by CSI",
+			input: "X\x1b]52;c;abc\x1b[32mgreen\x1b[0m",
+			want:  "X\x1b[32mgreen\x1b[0m",
+		},
+		{
+			name:  "malformed empty OSC 52 and OSC 8",
+			input: "1\x1b]52\x072\x1b]8\x1b\\3",
+			want:  "123",
+		},
+		{
+			name:  "malformed non-numeric OSC passes through",
+			input: "A\x1b]foo;bar\x07B",
+			want:  "A\x1b]foo;bar\x07B",
+		},
+		{
+			name:  "UTF-8 bytes preserved without corruption",
+			input: "café 日本語 🚀\x1b]52;c;e30=\x07 done",
+			want:  "café 日本語 🚀 done",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/single-write", func(t *testing.T) {
+			var buf bytes.Buffer
+			w := newOSCSanitizingWriter(&buf)
+			if _, err := w.Write([]byte(tc.input)); err != nil {
+				t.Fatalf("Write failed: %v", err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush failed: %v", err)
+			}
+			if buf.String() != tc.want {
+				t.Fatalf("got %q, want %q", buf.String(), tc.want)
+			}
+		})
+		t.Run(tc.name+"/byte-by-byte", func(t *testing.T) {
+			var buf bytes.Buffer
+			w := newOSCSanitizingWriter(&buf)
+			for i := 0; i < len(tc.input); i++ {
+				if _, err := w.Write([]byte{tc.input[i]}); err != nil {
+					t.Fatalf("Write byte %d failed: %v", i, err)
+				}
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush failed: %v", err)
+			}
+			if buf.String() != tc.want {
+				t.Fatalf("byte-by-byte got %q, want %q", buf.String(), tc.want)
+			}
+		})
+		t.Run(tc.name+"/split-chunks-3", func(t *testing.T) {
+			var buf bytes.Buffer
+			w := newOSCSanitizingWriter(&buf)
+			for i := 0; i < len(tc.input); i += 3 {
+				end := i + 3
+				if end > len(tc.input) {
+					end = len(tc.input)
+				}
+				if _, err := w.Write([]byte(tc.input[i:end])); err != nil {
+					t.Fatalf("Write chunk %d failed: %v", i, err)
+				}
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush failed: %v", err)
+			}
+			if buf.String() != tc.want {
+				t.Fatalf("split-3 got %q, want %q", buf.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestContainedWatcherFlockTracking(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	c := &Client{
+		Socket:         "flock-watch-test",
+		stateDirectory: dir,
+		bound:          true,
+		record: &sessionRecord{
+			ID:        "sess-contained-1",
+			Name:      "c1",
+			Transport: transportContainer,
+		},
+	}
+
+	// Initially 0 watchers.
+	n, err := c.WatcherCount(context.Background(), "c1")
+	if err != nil || n != 0 {
+		t.Fatalf("expected 0 watchers initially, got %d (err=%v)", n, err)
+	}
+
+	// Register two active host watchers.
+	rel1, err := c.registerContainedWatcher("sess-contained-1")
+	if err != nil {
+		t.Fatalf("register watcher 1: %v", err)
+	}
+	defer rel1()
+	rel2, err := c.registerContainedWatcher("sess-contained-1")
+	if err != nil {
+		t.Fatalf("register watcher 2: %v", err)
+	}
+	defer rel2()
+
+	// Create a stale unlocked lockfile (simulating a crashed watcher process).
+	wDir, err := c.containedWatchersDir("sess-contained-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalePath := filepath.Join(wDir, "99999-stale.lock")
+	if err := os.WriteFile(stalePath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Should count only the 2 active locked watchers and self-clean the stale file.
+	n, err = c.WatcherCount(context.Background(), "c1")
+	if err != nil || n != 2 {
+		t.Fatalf("expected 2 active watchers, got %d (err=%v)", n, err)
+	}
+	if _, statErr := os.Stat(stalePath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stale lockfile %s to be cleaned up", stalePath)
+	}
+
+	// Release one watcher -> count drops to 1.
+	rel1()
+	n, err = c.WatcherCount(context.Background(), "c1")
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 watcher after release 1, got %d (err=%v)", n, err)
+	}
+
+	// Release second watcher -> count drops to 0.
+	rel2()
+	n, err = c.WatcherCount(context.Background(), "c1")
+	if err != nil || n != 0 {
+		t.Fatalf("expected 0 watchers after release 2, got %d (err=%v)", n, err)
+	}
+}
+
 func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 	policy := requireLivePodmanImage(t)
 	workDir, err := os.MkdirTemp("/tmp", "tmx-att-*")

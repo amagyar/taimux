@@ -3,12 +3,16 @@ package tmux
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // AttachOptions configures attaching a human terminal client to a session.
@@ -149,10 +153,12 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 		serverIdentity = fmt.Sprintf("%d:%s", server.PID, server.Start)
 	}
 	killArgs := []string{helper, "--socket", c.Socket, "--tmux-bin", c.Binary, "__watch-kill", "--session", name, "--identity", identity, "--server", serverIdentity}
+	reattachArgs := []string{helper, "--socket", c.Socket, "--tmux-bin", c.Binary, "attach", "-w", name}
 
-	killCmd := "if " + shellJoin(killArgs) + "; then printf '%s\\n' " + shellQuote("Session "+name+" was terminated.") + "; else printf '%s\\n' " + shellQuote("Emergency termination failed for session "+name) + " >&2; exit 1; fi"
+	killCmd := "if " + shellJoin(killArgs) + "; then printf '%s\\n' " + shellQuote("Session "+name+" was terminated.") + "; else printf '%s\\n' " + shellQuote("Emergency termination failed for session "+name+"; re-attaching watcher...") + " >&2; exec " + shellJoin(reattachArgs) + "; fi"
 
 	cmds := [][]string{
+		{"set-option", "-s", "set-clipboard", "off"},
 		{"set-option", "-t", name, "status", "on"},
 		{"set-option", "-t", name, "status-style", "bg=colour235,fg=colour255"},
 		{"set-option", "-t", name, "status-left-length", "100"},
@@ -180,6 +186,15 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 
 	for _, args := range cmds {
 		if _, stderr, err := c.run(ctx, false, args...); err != nil {
+			return fmt.Errorf("configure watch mode (%s): %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr))
+		}
+	}
+	optionalCmds := [][]string{
+		{"set-option", "-t", watchID, "allow-passthrough", "off"},
+		{"set-option", "-t", watchID, "allow-set-clipboard", "off"},
+	}
+	for _, args := range optionalCmds {
+		if _, stderr, err := c.run(ctx, false, args...); err != nil && !isUnsupportedTmuxOption(stderr) {
 			return fmt.Errorf("configure watch mode (%s): %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr))
 		}
 	}
@@ -273,20 +288,128 @@ func (c *Client) cleanupLegacyWatchBinding(ctx context.Context) error {
 	return nil
 }
 
-// hasReadOnlyWatchers returns true if any read-only human watch client is still attached on the server.
-func (c *Client) hasReadOnlyWatchers(ctx context.Context) bool {
-	sep := metadataSeparator()
-	out, _, err := c.run(ctx, false, "list-clients", "-F", "#{client_readonly}"+sep+"#{client_control_mode}")
-	if err != nil {
-		return false
+// WatcherCount returns the number of active read-only human watch clients
+// attached to the named session. For native sessions it inspects both the
+// session and its grouped watch view; for contained sessions it counts active
+// flock-backed host watcher lockfiles.
+func (c *Client) WatcherCount(ctx context.Context, name string) (int, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("session name cannot be empty")
 	}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		parts := strings.Split(strings.TrimSpace(line), sep)
-		if len(parts) >= 2 && parts[0] == "1" && parts[1] == "0" {
-			return true
+	if !c.bound {
+		b, err := c.sessionClient(ctx, name)
+		if err != nil {
+			return 0, err
+		}
+		return b.WatcherCount(ctx, name)
+	}
+	if c.record != nil && c.record.isContained() {
+		return c.countContainedWatchers(c.record.ID)
+	}
+	targets := []string{c.sessionTarget(name)}
+	if watchTarget := c.watchSessionTarget(ctx, name); watchTarget != "" && watchTarget != targets[0] {
+		targets = append(targets, watchTarget)
+	}
+	sep := metadataSeparator()
+	seen := make(map[string]struct{})
+	for _, target := range targets {
+		out, stderr, err := c.runDirect(ctx, false, "list-clients", "-t", target, "-F", strings.Join([]string{"#{client_name}", "#{client_readonly}", "#{client_control_mode}"}, sep))
+		if err != nil {
+			if isNoServerError(stderr) {
+				continue
+			}
+			return 0, fmt.Errorf("inspect watch clients: %w (%s)", err, strings.TrimSpace(stderr))
+		}
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			parts := strings.Split(strings.TrimSpace(line), sep)
+			if len(parts) >= 3 && parts[1] == "1" && parts[2] == "0" {
+				seen[parts[0]] = struct{}{}
+			}
 		}
 	}
-	return false
+	return len(seen), nil
+}
+
+func (c *Client) containedWatchersDir(sessionID string) (string, error) {
+	nsDir, err := c.registryDir()
+	if err != nil {
+		return "", err
+	}
+	root, err := privateDirectory(filepath.Join(nsDir, "watchers"))
+	if err != nil {
+		return "", err
+	}
+	return privateDirectory(filepath.Join(root, sessionID))
+}
+
+func (c *Client) registerContainedWatcher(sessionID string) (func(), error) {
+	dir, err := c.containedWatchersDir(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	lockPath := filepath.Join(dir, fmt.Sprintf("%d-%s.lock", os.Getpid(), randomSessionID()[:8]))
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		_ = os.Remove(lockPath)
+		return nil, err
+	}
+	released := false
+	return func() {
+		if released {
+			return
+		}
+		released = true
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+		_ = os.Remove(lockPath)
+	}, nil
+}
+
+func (c *Client) countContainedWatchers(sessionID string) (int, error) {
+	nsDir, err := c.registryDir()
+	if err != nil {
+		return 0, err
+	}
+	dir := filepath.Join(nsDir, "watchers", sessionID)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".lock") {
+			continue
+		}
+		p := filepath.Join(dir, entry.Name())
+		f, openErr := os.OpenFile(p, os.O_RDWR, 0)
+		if openErr != nil {
+			continue
+		}
+		lockErr := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if lockErr != nil {
+			if errors.Is(lockErr, unix.EWOULDBLOCK) || errors.Is(lockErr, unix.EAGAIN) {
+				count++
+			}
+			_ = f.Close()
+			continue
+		}
+		// Acquired lock on a stale watcher lockfile: clean it up.
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+		_ = os.Remove(p)
+	}
+	return count, nil
 }
 
 // CleanupWatchMode removes only this session's unused watch controls.
@@ -338,6 +461,11 @@ func (c *Client) CleanupWatchMode(ctx context.Context, name string) error {
 		}
 	}
 	return nil
+}
+
+func isUnsupportedTmuxOption(stderr string) bool {
+	s := strings.ToLower(stderr)
+	return strings.Contains(s, "unknown option") || strings.Contains(s, "invalid option")
 }
 
 func (c *Client) watchTable(id string) string {

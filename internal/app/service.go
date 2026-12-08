@@ -225,33 +225,48 @@ func (s *Service) KillAll(ctx context.Context) error {
 	return s.Client.KillAll(ctx)
 }
 
+func (s *Service) checkWatcherGate(info *tmux.SessionInfo) error {
+	if info != nil && info.RequireWatcher && info.Watchers == 0 {
+		return &Error{
+			Code:    "no_watcher",
+			Message: fmt.Sprintf("session %q requires an active read-only human watcher; run `taimux attach -w %s` first", info.Name, info.Name),
+		}
+	}
+	return nil
+}
+
 func (s *Service) Exec(ctx context.Context, opts tmux.ExecOptions) (*tmux.ExecResult, error) {
 	if opts.Timeout < 0 {
 		return nil, invalid("timeout", "must be nonnegative")
 	}
-	if info, err := s.Client.Session(ctx, opts.Session); err == nil && info.ExecutionMode == "full" {
-		res, execErr := s.Client.ExecContained(ctx, opts)
-		if dir, dirErr := existingRuntimeDir(s.Client.Socket, info.ID); dirErr == nil {
-			var exitCode *int
-			if res != nil && !res.TimedOut {
-				ec := res.ExitCode
-				exitCode = &ec
-			}
-			snap, _ := s.Client.Capture(context.WithoutCancel(ctx), tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true})
-			evType := "exec"
-			if res != nil && res.TimedOut {
-				evType = "exec_timeout"
-			}
-			if recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
-				Type:     evType,
-				Summary:  opts.Command,
-				ExitCode: exitCode,
-				Snapshot: snap,
-			}); recErr != nil && res != nil {
-				res.RecordingError = recErr.Error()
-			}
+	if info, err := s.Client.Session(ctx, opts.Session); err == nil {
+		if err := s.checkWatcherGate(info); err != nil {
+			return nil, err
 		}
-		return res, execErr
+		if info.ExecutionMode == "full" {
+			res, execErr := s.Client.ExecContained(ctx, opts)
+			if dir, dirErr := existingRuntimeDir(s.Client.Socket, info.ID); dirErr == nil {
+				var exitCode *int
+				if res != nil && !res.TimedOut {
+					ec := res.ExitCode
+					exitCode = &ec
+				}
+				snap, _ := s.Client.Capture(context.WithoutCancel(ctx), tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true})
+				evType := "exec"
+				if res != nil && res.TimedOut {
+					evType = "exec_timeout"
+				}
+				if recErr := recordToBinding(dir, info.ID, recorder.EventOptions{
+					Type:     evType,
+					Summary:  opts.Command,
+					ExitCode: exitCode,
+					Snapshot: snap,
+				}); recErr != nil && res != nil {
+					res.RecordingError = recErr.Error()
+				}
+			}
+			return res, execErr
+		}
 	}
 	job, err := s.Submit(ctx, SubmitOptions{Session: opts.Session, Command: opts.Command})
 	if err != nil {
@@ -352,6 +367,9 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	if info.PaneDead {
 		return nil, applicationError(&tmux.SessionEndedError{Session: opts.Session, ExitCode: info.ExitCode})
 	}
+	if err := s.checkWatcherGate(info); err != nil {
+		return nil, err
+	}
 	var reply mutationReply
 	if err = s.rpc(ctx, info, "send", opts, &reply); err != nil {
 		return nil, err
@@ -373,6 +391,9 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 	}
 	if res != nil {
 		res.Protection = info.Protection
+		if wc, wcErr := bound.WatcherCount(ctx, opts.Session); wcErr == nil {
+			res.Watchers = wc
+		}
 		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, res, opts.MaxBytes); pageErr != nil {
 			return nil, pageErr
 		} else {
@@ -443,6 +464,9 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 	}
 	if res != nil {
 		res.Protection = info.Protection
+		if wc, wcErr := bound.WatcherCount(ctx, opts.Session); wcErr == nil {
+			res.Watchers = wc
+		}
 		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, res, opts.MaxBytes); pageErr != nil {
 			return nil, pageErr
 		} else {
@@ -475,6 +499,9 @@ func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.Captur
 	}
 	if result != nil {
 		result.Protection = info.Protection
+		if wc, wcErr := bound.WatcherCount(ctx, opts.Session); wcErr == nil {
+			result.Watchers = wc
+		}
 		if hookErr := s.observed(info.ID, "wait"); hookErr != nil && err == nil {
 			err = hookErr
 		}
@@ -526,6 +553,9 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 	}
 	if result != nil {
 		result.Protection = info.Protection
+		if wc, wcErr := bound.WatcherCount(ctx, opts.Session); wcErr == nil {
+			result.Watchers = wc
+		}
 		if cropRegion != nil {
 			result.Text = tmux.CropTextRegion(result.Text, cropRegion)
 		}
