@@ -1,5 +1,9 @@
 # taimux
 
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/amagyar/taimux/badge)](https://scorecard.dev/viewer/?uri=github.com/amagyar/taimux)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17765/badge)](https://www.bestpractices.dev/projects/17765)
+
 `taimux` is an agent-ergonomic terminal multiplexer CLI and MCP server built in Go that wraps an isolated `tmux` server (`-L taimux`) with deterministic viewport sizing, synchronous command execution, TUI settle detection, fast native Go PNG screenshots with Nerd Font support, human watch mode with an emergency kill switch, and config-driven sandboxing.
 
 ## Requirements

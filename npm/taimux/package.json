@@ -2,7 +2,7 @@
   "name": "taimux",
   "version": "0.1.0",
   "description": "Agent-ergonomic terminal multiplexer CLI and MCP server powered by tmux",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/amagyar/taimux.git",

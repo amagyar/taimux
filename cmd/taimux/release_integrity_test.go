@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -166,6 +167,273 @@ func TestReleaseVerificationDocsMatchConfig(t *testing.T) {
 	} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("expected README.md release verification docs to contain %q", want)
+		}
+	}
+}
+
+func TestApacheLicenseConsistency(t *testing.T) {
+	root := repoRootForReleaseTest(t)
+
+	licenseBytes, err := os.ReadFile(filepath.Join(root, "LICENSE"))
+	if err != nil {
+		t.Fatalf("read LICENSE: %v", err)
+	}
+	licenseText := string(licenseBytes)
+	if !strings.Contains(licenseText, "Apache License") || !strings.Contains(licenseText, "Version 2.0, January 2004") {
+		t.Fatalf("expected root LICENSE to contain Apache License Version 2.0 text")
+	}
+
+	goreleaserBytes, err := os.ReadFile(filepath.Join(root, ".goreleaser.yaml"))
+	if err != nil {
+		t.Fatalf("read .goreleaser.yaml: %v", err)
+	}
+	var goreleaserCfg struct {
+		Brews []struct {
+			Name    string `yaml:"name"`
+			License string `yaml:"license"`
+		} `yaml:"brews"`
+	}
+	if err := yaml.Unmarshal(goreleaserBytes, &goreleaserCfg); err != nil {
+		t.Fatalf("parse .goreleaser.yaml: %v", err)
+	}
+	if len(goreleaserCfg.Brews) == 0 {
+		t.Fatalf("expected brews block in .goreleaser.yaml")
+	}
+	for _, brew := range goreleaserCfg.Brews {
+		if brew.License != "Apache-2.0" {
+			t.Fatalf("expected brew %q license=Apache-2.0, got %q", brew.Name, brew.License)
+		}
+	}
+
+	manifests, err := filepath.Glob(filepath.Join(root, "npm", "*", "package.json"))
+	if err != nil {
+		t.Fatalf("glob npm manifests: %v", err)
+	}
+	if len(manifests) != 5 {
+		t.Fatalf("expected 5 npm/*/package.json manifests, found %d: %v", len(manifests), manifests)
+	}
+	for _, manifest := range manifests {
+		data, err := os.ReadFile(manifest)
+		if err != nil {
+			t.Fatalf("read %s: %v", manifest, err)
+		}
+		var pkg struct {
+			Name    string `json:"name"`
+			License string `json:"license"`
+		}
+		if err := json.Unmarshal(data, &pkg); err != nil {
+			t.Fatalf("parse %s: %v", manifest, err)
+		}
+		if pkg.License != "Apache-2.0" {
+			t.Fatalf("expected %s (%s) license=Apache-2.0, got %q", manifest, pkg.Name, pkg.License)
+		}
+	}
+}
+
+func TestGovernanceAndSecurityDocs(t *testing.T) {
+	root := repoRootForReleaseTest(t)
+
+	for _, name := range []string{"SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if len(strings.TrimSpace(string(data))) == 0 {
+			t.Fatalf("expected %s to be non-empty", name)
+		}
+	}
+
+	secBytes, err := os.ReadFile(filepath.Join(root, "SECURITY.md"))
+	if err != nil {
+		t.Fatalf("read SECURITY.md: %v", err)
+	}
+	secDoc := string(secBytes)
+	for _, want := range []string{
+		"docs/THREAT_MODEL.md",
+		"security/advisories",
+		"cosign verify-blob",
+	} {
+		if !strings.Contains(secDoc, want) {
+			t.Fatalf("expected SECURITY.md to contain %q", want)
+		}
+	}
+
+	readmeBytes, err := os.ReadFile(filepath.Join(root, "README.md"))
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	readme := string(readmeBytes)
+	for _, want := range []string{
+		"Apache_2.0",
+		"api.scorecard.dev/projects/github.com/amagyar/taimux/badge",
+		"bestpractices.dev/projects/17765/badge",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Fatalf("expected README.md badges to contain %q", want)
+		}
+	}
+}
+
+func TestAllWorkflowsSupplyChainHardening(t *testing.T) {
+	root := repoRootForReleaseTest(t)
+	workflows, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yml"))
+	if err != nil {
+		t.Fatalf("glob workflows: %v", err)
+	}
+	if len(workflows) < 3 {
+		t.Fatalf("expected at least 3 workflows (security, release, scorecard), found %d: %v", len(workflows), workflows)
+	}
+
+	for _, wfPath := range workflows {
+		wfName := filepath.Base(wfPath)
+		data, err := os.ReadFile(wfPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", wfName, err)
+		}
+		var wf struct {
+			Permissions any `yaml:"permissions"`
+			Jobs        map[string]struct {
+				RunsOn      string `yaml:"runs-on"`
+				Permissions any    `yaml:"permissions"`
+				Strategy    struct {
+					Matrix struct {
+						OS []string `yaml:"os"`
+					} `yaml:"matrix"`
+				} `yaml:"strategy"`
+				Steps []struct {
+					Name string         `yaml:"name"`
+					If   string         `yaml:"if"`
+					Uses string         `yaml:"uses"`
+					With map[string]any `yaml:"with"`
+				} `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(data, &wf); err != nil {
+			t.Fatalf("parse %s: %v", wfName, err)
+		}
+		if wf.Permissions == nil {
+			t.Fatalf("%s must declare top-level permissions", wfName)
+		}
+		if permStr, ok := wf.Permissions.(string); ok && permStr == "write-all" {
+			t.Fatalf("%s must not use permissions: write-all", wfName)
+		}
+
+		for jobName, job := range wf.Jobs {
+			if len(job.Steps) == 0 {
+				t.Fatalf("%s job %q has no steps", wfName, jobName)
+			}
+			for _, step := range job.Steps {
+				if step.Uses == "" || strings.HasPrefix(step.Uses, "./") {
+					continue
+				}
+				if !shaPinnedActionRE.MatchString(step.Uses) {
+					t.Fatalf("%s job %q step %q uses unpinned action %q", wfName, jobName, step.Name, step.Uses)
+				}
+			}
+
+			runsOnLinux := strings.Contains(job.RunsOn, "ubuntu") || slices.ContainsFunc(job.Strategy.Matrix.OS, func(s string) bool {
+				return strings.Contains(s, "ubuntu")
+			})
+			if !runsOnLinux {
+				continue
+			}
+
+			first := job.Steps[0]
+			if !strings.HasPrefix(first.Uses, "step-security/harden-runner@") {
+				t.Fatalf("%s job %q must run step-security/harden-runner as first step, got %q", wfName, jobName, first.Uses)
+			}
+			policy, _ := first.With["egress-policy"].(string)
+			if policy != "audit" && policy != "block" {
+				t.Fatalf("%s job %q harden-runner must set egress-policy to audit or block, got %q", wfName, jobName, policy)
+			}
+
+			hasNonLinux := slices.ContainsFunc(job.Strategy.Matrix.OS, func(s string) bool {
+				return !strings.Contains(s, "ubuntu")
+			})
+			if hasNonLinux && !strings.Contains(first.If, "runner.os == 'Linux'") {
+				t.Fatalf("%s job %q runs on non-Linux matrix runners and must guard harden-runner with runner.os == 'Linux', got if=%q", wfName, jobName, first.If)
+			}
+		}
+	}
+}
+
+func TestScorecardAndDependabotConfig(t *testing.T) {
+	root := repoRootForReleaseTest(t)
+
+	scBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "scorecard.yml"))
+	if err != nil {
+		t.Fatalf("read scorecard.yml: %v", err)
+	}
+	var sc struct {
+		Jobs map[string]struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Uses string         `yaml:"uses"`
+				With map[string]any `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(scBytes, &sc); err != nil {
+		t.Fatalf("parse scorecard.yml: %v", err)
+	}
+	analysis, ok := sc.Jobs["analysis"]
+	if !ok {
+		t.Fatalf("expected analysis job in scorecard.yml")
+	}
+	if analysis.Permissions["security-events"] != "write" || analysis.Permissions["id-token"] != "write" || analysis.Permissions["contents"] != "read" {
+		t.Fatalf("unexpected scorecard analysis permissions: %+v", analysis.Permissions)
+	}
+
+	var hasScorecard, hasUploadArtifact, hasUploadSARIF bool
+	for _, step := range analysis.Steps {
+		switch {
+		case strings.HasPrefix(step.Uses, "ossf/scorecard-action@"):
+			hasScorecard = true
+			if pub, _ := step.With["publish_results"].(bool); !pub {
+				t.Fatalf("expected ossf/scorecard-action publish_results=true, got %+v", step.With)
+			}
+			if fmtStr, _ := step.With["results_format"].(string); fmtStr != "sarif" {
+				t.Fatalf("expected ossf/scorecard-action results_format=sarif, got %+v", step.With)
+			}
+		case strings.HasPrefix(step.Uses, "actions/upload-artifact@"):
+			hasUploadArtifact = true
+		case strings.HasPrefix(step.Uses, "github/codeql-action/upload-sarif@"):
+			hasUploadSARIF = true
+		}
+	}
+	if !hasScorecard || !hasUploadArtifact || !hasUploadSARIF {
+		t.Fatalf("scorecard.yml missing required steps: scorecard=%v upload-artifact=%v upload-sarif=%v", hasScorecard, hasUploadArtifact, hasUploadSARIF)
+	}
+
+	depBytes, err := os.ReadFile(filepath.Join(root, ".github", "dependabot.yml"))
+	if err != nil {
+		t.Fatalf("read dependabot.yml: %v", err)
+	}
+	var dep struct {
+		Version int `yaml:"version"`
+		Updates []struct {
+			Ecosystem string `yaml:"package-ecosystem"`
+			Directory string `yaml:"directory"`
+			Schedule  struct {
+				Interval string `yaml:"interval"`
+			} `yaml:"schedule"`
+		} `yaml:"updates"`
+	}
+	if err := yaml.Unmarshal(depBytes, &dep); err != nil {
+		t.Fatalf("parse dependabot.yml: %v", err)
+	}
+	if dep.Version != 2 {
+		t.Fatalf("expected dependabot version 2, got %d", dep.Version)
+	}
+	found := map[string]bool{}
+	for _, u := range dep.Updates {
+		if u.Directory == "/" && u.Schedule.Interval != "" {
+			found[u.Ecosystem] = true
+		}
+	}
+	for _, eco := range []string{"gomod", "github-actions"} {
+		if !found[eco] {
+			t.Fatalf("expected dependabot.yml to configure %q updates at /", eco)
 		}
 	}
 }

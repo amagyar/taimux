@@ -70,7 +70,7 @@ brews:
     directory: Formula
     homepage: "https://github.com/amagyar/taimux"
     description: "Agent-ergonomic terminal multiplexer CLI and MCP server powered by tmux"
-    license: "MIT"
+    license: "Apache-2.0"
     dependencies:
       - name: tmux
     install: |
