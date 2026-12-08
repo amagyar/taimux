@@ -3,11 +3,15 @@
 ## MODIFIED Requirements
 
 ### Requirement: Human watch mode with emergency kill switch
-The system SHALL support interactive and read-only watch attach with a status HUD, Ctrl+K emergency termination, and OSC 52/8 escape-sequence blocking for watchers. Emergency termination SHALL stop the exact session and tracked processes within its cleanup scope, detach on success, and report the outcome; if native termination fails, the watcher SHALL report the error and re-attach. Interactive clients SHALL retain normal Ctrl+K behavior.
+The system SHALL support interactive and read-only watch attach with a protection-badged HUD (`SANDBOXED`, `UNRESTRICTED`, or `LEGACY`), Ctrl+K emergency termination, and OSC 52/8 escape-sequence blocking. Emergency termination SHALL stop the exact session and tracked processes within its cleanup scope and detach on success; if native termination fails, the watcher SHALL report the error and re-attach. Interactive clients SHALL retain normal Ctrl+K behavior.
 
 #### Scenario: Watch mode blocks accidental typing
 - **WHEN** a human attaches via `taimux attach -w app` and types alphanumeric keys or Enter
 - **THEN** the keystrokes are not forwarded to the terminal pane running inside `app`
+
+#### Scenario: Watch HUD displays session protection level
+- **WHEN** a human attaches via `taimux attach -w app` in either native or full-containment mode
+- **THEN** the watch status HUD visibly displays `SANDBOXED` for protected sessions, `UNRESTRICTED` for unsandboxed sessions, or `LEGACY` for legacy unverified sessions
 
 #### Scenario: Watch mode blocks clipboard and hyperlink escape sequences
 - **WHEN** an agent pane emits an OSC 52 clipboard sequence or OSC 8 hyperlink sequence while a human is attached in watch mode (native or contained)
