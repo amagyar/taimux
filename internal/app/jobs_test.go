@@ -702,6 +702,35 @@ func TestExecKillOnTimeoutVerifiedAndUnresponsive(t *testing.T) {
 	}
 }
 
+func TestStatusWithExpiredContextDoesNotMarkSessionEnded(t *testing.T) {
+	s := testService(t)
+	ctx := context.Background()
+
+	job, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "sleep 1"})
+	if err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+
+	expiredCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	if st, err := s.Status(expiredCtx, job.ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded for expired Status context, got st=%+v err=%v", st, err)
+	}
+
+	// The live job must NOT have been corrupted to interrupted/session_ended.
+	live, err := s.Status(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("follow-up Status failed: %v", err)
+	}
+	if live.State == "interrupted" && live.Reason == "session_ended" {
+		t.Fatalf("expired Status context corrupted live job to session_ended: %+v", live)
+	}
+	finished, err := s.WaitJob(ctx, job.ID, 4*time.Second)
+	if err != nil || finished.State != "completed" {
+		t.Fatalf("expected job to complete normally, got %+v %v", finished, err)
+	}
+}
+
 func TestCompoundExecReplacementAndSafeExecForms(t *testing.T) {
 	if commandReplacesShell("(exec /bin/sh)") || commandReplacesShell("exec 3>&1; echo hi >&3") || commandReplacesShell("echo 'exec /bin/sh'") {
 		t.Fatal("safe exec form misclassified as shell replacement")

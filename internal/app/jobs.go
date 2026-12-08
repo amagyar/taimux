@@ -209,6 +209,9 @@ func (s *Service) Status(ctx context.Context, id string) (*Job, error) {
 	}
 	if record.State == "running" || record.State == "interrupted" {
 		info, resolveErr := s.Session(ctx, record.Session)
+		if resolveErr != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if resolveErr == nil && info.ID == record.SessionID {
 			var job Job
 			if err = s.rpc(ctx, info, "status", struct {
