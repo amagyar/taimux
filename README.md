@@ -16,7 +16,7 @@ npx -y taimux doctor
 npm install -g taimux
 
 # Install via Homebrew (macOS & Linux)
-brew install taimux/tap/taimux
+brew install amagyar/tap/taimux
 
 # Or build from source with Go 1.26+
 go build -o taimux ./cmd/taimux

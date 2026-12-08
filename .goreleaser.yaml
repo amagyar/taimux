@@ -64,11 +64,11 @@ signs:
 brews:
   - name: taimux
     repository:
-      owner: taimux
+      owner: amagyar
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
-    homepage: "https://github.com/taimux/taimux"
+    homepage: "https://github.com/amagyar/taimux"
     description: "Agent-ergonomic terminal multiplexer CLI and MCP server powered by tmux"
     license: "MIT"
     dependencies:
