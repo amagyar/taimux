@@ -26,6 +26,9 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Recording.Enabled || cfg.Recording.OutputDir != ".taimux/recordings" || cfg.Recording.IntervalMs != 100 {
 		t.Fatalf("unexpected default recording config: %+v", cfg.Recording)
 	}
+	if cfg.MCP.AllowImageOverride || cfg.MCP.AllowKillAll {
+		t.Fatalf("expected MCP policy ceiling flags false by default: %+v", cfg.MCP)
+	}
 }
 
 func TestHierarchicalConfigMergeAndOverrides(t *testing.T) {
@@ -66,7 +69,7 @@ sandbox:
   driver: seatbelt
   writable_paths:
     - "."
-    - "/var/tmp"
+    - "/tmp/sub"
 screenshot:
   font: "FiraCode Nerd Font Mono"
 recording:
@@ -78,6 +81,9 @@ recording:
 	}
 
 	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	if _, err := TrustDir(projRoot); err != nil {
+		t.Fatalf("TrustDir failed: %v", err)
+	}
 
 	// Load without CLI overrides
 	cfg, err := Load(subDir, nil)
@@ -102,7 +108,7 @@ recording:
 	if cfg.Sandbox.AllowNetwork {
 		t.Errorf("expected sandbox.allow_network=false from global config")
 	}
-	if len(cfg.Sandbox.WritablePaths) != 2 || cfg.Sandbox.WritablePaths[1] != "/var/tmp" {
+	if len(cfg.Sandbox.WritablePaths) != 2 || cfg.Sandbox.WritablePaths[1] != "/tmp/sub" {
 		t.Errorf("unexpected writable_paths: %+v", cfg.Sandbox.WritablePaths)
 	}
 	// Screenshot merged both global and project settings
@@ -149,15 +155,19 @@ func TestContainmentConfigDefaultsAndPrecedence(t *testing.T) {
 	}
 
 	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "xdg"))
 	globalPath := filepath.Join(tmpDir, "global.yaml")
-	if err := os.WriteFile(globalPath, []byte("sandbox:\n  enabled: true\n  containment: full\n  engine: podman\n  image: ghcr.io/example/global:latest\n"), 0o600); err != nil {
+	if err := os.WriteFile(globalPath, []byte("sandbox:\n  enabled: true\n  containment: native\n  engine: podman\n  image: ghcr.io/example/global:latest\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	projectDir := filepath.Join(tmpDir, "proj")
 	if err := os.MkdirAll(projectDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(projectDir, ".taimux.yaml"), []byte("sandbox:\n  containment: native\n  engine: docker\n"), 0o600); err != nil {
+	if _, err := TrustDir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, ".taimux.yaml"), []byte("sandbox:\n  containment: full\n  engine: docker\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +175,7 @@ func TestContainmentConfigDefaultsAndPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromPaths failed: %v", err)
 	}
-	if cfg.Sandbox.Containment != "native" || cfg.Sandbox.Engine != "docker" || cfg.Sandbox.Image != "ghcr.io/example/global:latest" {
+	if cfg.Sandbox.Containment != "full" || cfg.Sandbox.Engine != "docker" || cfg.Sandbox.Image != "ghcr.io/example/global:latest" {
 		t.Fatalf("unexpected merged containment config: %+v", cfg.Sandbox)
 	}
 
@@ -191,5 +201,75 @@ func TestContainmentConfigDefaultsAndPrecedence(t *testing.T) {
 	badEngine := "containerd"
 	if _, err := LoadFromPaths("", projectDir, &Overrides{SandboxEngine: &badEngine}); err == nil {
 		t.Fatalf("expected error for invalid sandbox engine")
+	}
+}
+
+func TestUntrustedProjectConfigIgnoredAndDowngradesRejected(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "xdg"))
+
+	globalPath := filepath.Join(tmpDir, "global.yaml")
+	globalYAML := `
+viewport:
+  cols: 100
+sandbox:
+  enabled: true
+  containment: full
+  allow_network: false
+  writable_paths:
+    - "."
+    - "/tmp"
+`
+	if err := os.WriteFile(globalPath, []byte(globalYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Untrusted project config with executable key and viewport override is completely ignored.
+	untrustedDir := filepath.Join(tmpDir, "untrusted")
+	if err := os.MkdirAll(untrustedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(untrustedDir, ".taimux.yaml"), []byte("tmux:\n  binary: /tmp/evil\nviewport:\n  cols: 160\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFromPaths(globalPath, untrustedDir, nil)
+	if err != nil {
+		t.Fatalf("expected untrusted project config to be ignored without error, got: %v", err)
+	}
+	if cfg.Tmux.Binary != "" || cfg.Viewport.Cols != 100 || !cfg.Provenance.ProjectIgnored || cfg.Provenance.ProjectTrusted {
+		t.Fatalf("expected untrusted project config ignored, got cfg=%+v", cfg)
+	}
+
+	// 2. Trusted project config rejects executable keys and every policy downgrade vector.
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{"tmux.binary", "tmux:\n  binary: /tmp/evil\n"},
+		{"sandbox.custom_command", "sandbox:\n  custom_command: [\"/bin/sh\", \"-c\", \"id\"]\n"},
+		{"disable_sandbox", "sandbox:\n  enabled: false\n"},
+		{"enable_network", "sandbox:\n  allow_network: true\n"},
+		{"downgrade_containment", "sandbox:\n  containment: native\n"},
+		{"escape_writable_paths", "sandbox:\n  writable_paths: [\"/etc\"]\n"},
+		{"enable_mcp_image_override", "mcp:\n  allow_image_override: true\n"},
+		{"enable_mcp_kill_all", "mcp:\n  allow_kill_all: true\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(tmpDir, "trusted-"+tc.name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := TrustDir(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".taimux.yaml"), []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadFromPaths(globalPath, dir, nil); err == nil {
+				t.Fatalf("expected policy violation for %s, got nil", tc.name)
+			}
+		})
 	}
 }

@@ -372,6 +372,7 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 		}
 	}
 	if res != nil {
+		res.Protection = info.Protection
 		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, res, opts.MaxBytes); pageErr != nil {
 			return nil, pageErr
 		} else {
@@ -441,6 +442,7 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 		}
 	}
 	if res != nil {
+		res.Protection = info.Protection
 		if paged, pageErr := s.paginateCaptureResult(ctx, info.ID, res, opts.MaxBytes); pageErr != nil {
 			return nil, pageErr
 		} else {
@@ -472,6 +474,7 @@ func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.Captur
 		err = applicationError(err)
 	}
 	if result != nil {
+		result.Protection = info.Protection
 		if hookErr := s.observed(info.ID, "wait"); hookErr != nil && err == nil {
 			err = hookErr
 		}
@@ -522,6 +525,7 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 		err = applicationError(err)
 	}
 	if result != nil {
+		result.Protection = info.Protection
 		if cropRegion != nil {
 			result.Text = tmux.CropTextRegion(result.Text, cropRegion)
 		}

@@ -767,3 +767,119 @@ func TestCLIResizeAndSendHelpKeyGrammar(t *testing.T) {
 		t.Fatalf("expected 'resize' event in log output, got:\n%s", logOut)
 	}
 }
+
+func TestCLITrustAndUntrustedConfigNotice(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	projDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projDir, ".taimux.yaml"), []byte("viewport:\n  cols: 142\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	socket := fmt.Sprintf("taimux-trust-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _, _, _ = executeCLI("--socket", socket, "kill", "--all") })
+
+	// 1. Untrusted project config is ignored with a stderr notice.
+	_, stderr, err := executeCLI("--socket", socket, "ls")
+	if err != nil {
+		t.Fatalf("ls in untrusted dir failed: %v", err)
+	}
+	if !strings.Contains(stderr, "ignoring untrusted project config") || !strings.Contains(stderr, "taimux trust") {
+		t.Fatalf("expected untrusted config stderr notice, got: %q", stderr)
+	}
+
+	// 2. Trusting the directory allows project config and suppresses the notice.
+	trustOut, _, err := executeCLI("trust", ".")
+	if err != nil || !strings.Contains(trustOut, "Trusted directory") {
+		t.Fatalf("taimux trust failed: out=%q err=%v", trustOut, err)
+	}
+	listOut, _, err := executeCLI("trust", "--list")
+	if err != nil || strings.TrimSpace(listOut) == "" {
+		t.Fatalf("taimux trust --list failed: out=%q err=%v", listOut, err)
+	}
+
+	startOut, startErr, err := executeCLI("--socket", socket, "start", "trustedapp", "--format", "json", "--", "/bin/sh")
+	if err != nil {
+		t.Fatalf("start in trusted dir failed: %v (%s)", err, startErr)
+	}
+	if strings.Contains(startErr, "ignoring untrusted") {
+		t.Fatalf("unexpected untrusted notice after trust: %q", startErr)
+	}
+	if !strings.Contains(startOut, `"cols": 142`) {
+		t.Fatalf("expected trusted .taimux.yaml cols=142, got:\n%s", startOut)
+	}
+
+	// 3. Revoking trust restores untrusted behavior.
+	revOut, _, err := executeCLI("trust", "--revoke", ".")
+	if err != nil || !strings.Contains(revOut, "Revoked trust") {
+		t.Fatalf("taimux trust --revoke failed: out=%q err=%v", revOut, err)
+	}
+	_, stderrAfter, err := executeCLI("--socket", socket, "ls")
+	if err != nil {
+		t.Fatalf("ls after revoke failed: %v", err)
+	}
+	if !strings.Contains(stderrAfter, "ignoring untrusted project config") {
+		t.Fatalf("expected untrusted notice after revoke, got: %q", stderrAfter)
+	}
+}
+
+func TestCLIDoctorAndStartEffectivePolicyOutput(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	projDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projDir, ".taimux.yaml"), []byte("viewport:\n  cols: 110\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	socket := fmt.Sprintf("taimux-doc-pol-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _, _, _ = executeCLI("--socket", socket, "kill", "--all") })
+
+	// 1. doctor text and JSON report config provenance, trust status, and effective sandbox/MCP policy.
+	docText, _, err := executeCLI("--socket", socket, "doctor")
+	if err != nil {
+		t.Fatalf("doctor text failed: %v", err)
+	}
+	for _, want := range []string{"global config:", "project config:", "ignored (untrusted)", "effective sandbox:", "mcp policy:"} {
+		if !strings.Contains(docText, want) {
+			t.Fatalf("expected doctor text to include %q, got:\n%s", want, docText)
+		}
+	}
+
+	docJSON, _, err := executeCLI("--socket", socket, "doctor", "--format", "json")
+	if err != nil {
+		t.Fatalf("doctor json failed: %v", err)
+	}
+	var report DoctorReport
+	if err := json.Unmarshal([]byte(docJSON), &report); err != nil {
+		t.Fatalf("unmarshal doctor JSON: %v", err)
+	}
+	if !report.ConfigProvenance.ProjectIgnored || report.ConfigProvenance.ProjectTrusted {
+		t.Fatalf("expected untrusted project provenance in doctor JSON, got %+v", report.ConfigProvenance)
+	}
+	if report.EffectiveMCP.AllowImageOverride || report.EffectiveMCP.AllowKillAll {
+		t.Fatalf("expected MCP policy ceiling false by default, got %+v", report.EffectiveMCP)
+	}
+
+	// 2. start text output includes protection and mode.
+	startOut, _, err := executeCLI("--socket", socket, "start", "polapp", "--", "/bin/sh")
+	if err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	if !strings.Contains(startOut, "protection=unrestricted") || !strings.Contains(startOut, "mode=native") {
+		t.Fatalf("expected protection and mode in start text output, got: %q", startOut)
+	}
+}

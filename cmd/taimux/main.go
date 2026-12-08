@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"runtime"
@@ -38,6 +39,7 @@ func (e *ExitCodeError) Error() string {
 type rootOptions struct {
 	socket  string
 	tmuxBin string
+	errOut  io.Writer
 }
 
 func newRootCmd() *cobra.Command {
@@ -50,6 +52,9 @@ func newRootCmd() *cobra.Command {
 		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			opts.errOut = cmd.ErrOrStderr()
+		},
 	}
 	cmd.SetVersionTemplate(version.String() + "\n")
 
@@ -62,6 +67,7 @@ func newRootCmd() *cobra.Command {
 		newKillCmd(&opts),
 		newAttachCmd(&opts),
 		newDoctorCmd(&opts),
+		newTrustCmd(),
 		newExecCmd(&opts),
 		newResizeCmd(&opts),
 		newJobCmd(&opts),
@@ -95,7 +101,92 @@ func loadConfig(opts *rootOptions, extra config.Overrides) (config.Config, strin
 		}
 	}
 	cfg, err := config.Load(wd, &extra)
+	if err == nil && cfg.Provenance.ProjectIgnored && opts != nil && opts.errOut != nil {
+		_, _ = fmt.Fprintf(opts.errOut, "taimux: ignoring untrusted project config %s; run 'taimux trust %s' to allow\n", cfg.Provenance.ProjectPath, cfg.Provenance.ProjectDir)
+	}
 	return cfg, wd, err
+}
+
+func newTrustCmd() *cobra.Command {
+	var (
+		revoke bool
+		list   bool
+		format string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "trust [dir]",
+		Short: "Manage trusted project directories allowed to load local .taimux.yaml overrides",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if list {
+				if revoke || len(args) > 0 {
+					return &app.Error{Code: "invalid_argument", Message: "trust: --list cannot be combined with --revoke or a directory argument"}
+				}
+				dirs, err := config.ListTrustedDirs()
+				if err != nil {
+					return err
+				}
+				if strings.EqualFold(format, "json") {
+					enc := json.NewEncoder(cmd.OutOrStdout())
+					enc.SetIndent("", "  ")
+					return enc.Encode(dirs)
+				}
+				if len(dirs) == 0 {
+					_, err := fmt.Fprintln(cmd.OutOrStdout(), "No trusted directories.")
+					return err
+				}
+				for _, d := range dirs {
+					if _, err := fmt.Fprintln(cmd.OutOrStdout(), d); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+
+			target := "."
+			if len(args) == 1 {
+				target = args[0]
+			}
+			if revoke {
+				canon, removed, err := config.RevokeTrustDir(target)
+				if err != nil {
+					return err
+				}
+				if strings.EqualFold(format, "json") {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+						"dir":     canon,
+						"trusted": false,
+						"removed": removed,
+					})
+				}
+				if removed {
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "Revoked trust for %s\n", canon)
+				} else {
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "Directory was not trusted: %s\n", canon)
+				}
+				return err
+			}
+
+			canon, err := config.TrustDir(target)
+			if err != nil {
+				return err
+			}
+			if strings.EqualFold(format, "json") {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+					"dir":     canon,
+					"trusted": true,
+				})
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Trusted directory %s\n", canon)
+			return err
+		},
+	}
+
+	cmd.Flags().BoolVar(&revoke, "revoke", false, "Revoke trust for the directory")
+	cmd.Flags().BoolVar(&list, "list", false, "List all trusted directories")
+	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
+	return cmd
 }
 
 func newStartCmd(rootOpts *rootOptions) *cobra.Command {
@@ -189,7 +280,15 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(info)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Started session %q (%dx%d)\n", info.Name, info.Cols, info.Rows)
+			mode := info.ExecutionMode
+			if mode == "" {
+				mode = "native"
+			}
+			protection := info.Protection
+			if protection == "" {
+				protection = "unrestricted"
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Started session %q (%dx%d) [protection=%s, mode=%s]\n", info.Name, info.Cols, info.Rows, protection, mode)
 			return err
 		},
 	}
@@ -1206,8 +1305,11 @@ type DoctorReport struct {
 	EmbeddedFallback            bool               `json:"embedded_fallback"`
 	SandboxSupported            bool                  `json:"sandbox_supported"`
 	SandboxReason               string                `json:"sandbox_reason,omitempty"`
-	Sessions                    []tmux.SessionInfo    `json:"sessions"`
-	ReconcileIssues             []tmux.ReconcileIssue `json:"reconcile_issues,omitempty"`
+	Sessions                    []tmux.SessionInfo      `json:"sessions"`
+	ReconcileIssues             []tmux.ReconcileIssue   `json:"reconcile_issues,omitempty"`
+	ConfigProvenance            config.ConfigProvenance `json:"config_provenance"`
+	EffectiveSandbox            config.SandboxConfig    `json:"effective_sandbox"`
+	EffectiveMCP                config.MCPConfig        `json:"effective_mcp"`
 }
 
 func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
@@ -1275,6 +1377,9 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 				SandboxSupported:            supportErr == nil,
 				Sessions:                    sessions,
 				ReconcileIssues:             reconcileIssues,
+				ConfigProvenance:            cfg.Provenance,
+				EffectiveSandbox:            cfg.Sandbox,
+				EffectiveMCP:                cfg.MCP,
 			}
 
 			if supportErr != nil {
@@ -1296,6 +1401,24 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			_, _ = fmt.Fprintf(out, "sandbox driver:    %s (available: %v, cleanup_scope: %s)\n", report.SandboxDriver, report.SandboxAvailable, report.NativeCleanupScope)
 			_, _ = fmt.Fprintf(out, "protected server:  supported: %v %s\n", report.SandboxSupported, report.SandboxReason)
 			_, _ = fmt.Fprintf(out, "full containment:  engine: %s, supported: %v, cleanup_scope: %s %s\n", report.FullContainmentEngine, report.FullContainmentSupported, report.FullContainmentCleanupScope, report.FullContainmentReason)
+			globalState := "not found"
+			if report.ConfigProvenance.GlobalLoaded {
+				globalState = "loaded"
+			}
+			_, _ = fmt.Fprintf(out, "global config:     %s (%s)\n", report.ConfigProvenance.GlobalPath, globalState)
+			if report.ConfigProvenance.ProjectPath != "" {
+				projState := "trusted"
+				if report.ConfigProvenance.ProjectIgnored {
+					projState = "ignored (untrusted)"
+				}
+				_, _ = fmt.Fprintf(out, "project config:    %s (%s)\n", report.ConfigProvenance.ProjectPath, projState)
+			} else {
+				_, _ = fmt.Fprintf(out, "project config:    none\n")
+			}
+			_, _ = fmt.Fprintf(out, "effective sandbox: enabled=%v containment=%s allow_network=%v driver=%s\n",
+				report.EffectiveSandbox.Enabled, report.EffectiveSandbox.Containment, report.EffectiveSandbox.AllowNetwork, report.EffectiveSandbox.Driver)
+			_, _ = fmt.Fprintf(out, "mcp policy:        allow_image_override=%v allow_kill_all=%v\n",
+				report.EffectiveMCP.AllowImageOverride, report.EffectiveMCP.AllowKillAll)
 			for _, session := range report.Sessions {
 				if session.Protection == "legacy_unverified" {
 					_, _ = fmt.Fprintf(out, "legacy session: %s (protection unverified; restart to obtain current policy)\n", session.Name)

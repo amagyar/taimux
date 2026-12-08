@@ -609,3 +609,25 @@ func TestInteractiveCtrlKWithWatcher(t *testing.T) {
 		t.Fatalf("Ctrl+K did not reach interactive pane: %v (%+v)", err, snap)
 	}
 }
+
+func TestFormatWatchHUDProtectionBadges(t *testing.T) {
+	cases := []struct {
+		protection string
+		wantBadge  string
+	}{
+		{"protected", "SANDBOXED"},
+		{"unrestricted", "UNRESTRICTED"},
+		{"legacy_unverified", "LEGACY"},
+	}
+	for _, tc := range cases {
+		for _, useWatchName := range []bool{true, false} {
+			left, right := formatWatchHUD(tc.protection, useWatchName)
+			if !strings.Contains(left, tc.wantBadge) {
+				t.Fatalf("protection=%s useWatchName=%v: expected badge %q in %q", tc.protection, useWatchName, tc.wantBadge, left)
+			}
+			if !strings.Contains(right, "EMERGENCY KILL") {
+				t.Fatalf("expected EMERGENCY KILL in right HUD: %q", right)
+			}
+		}
+	}
+}

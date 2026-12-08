@@ -45,6 +45,40 @@ func (c *Client) BuildAttachArgs(name string, watch bool) []string {
 	return args
 }
 
+func (c *Client) watchProtection() string {
+	if c.record == nil {
+		return "legacy_unverified"
+	}
+	if c.record.Protected {
+		return "protected"
+	}
+	return "unrestricted"
+}
+
+func formatWatchHUD(protection string, useWatchName bool) (string, string) {
+	badge := "UNRESTRICTED"
+	badgeStyle := "#[bg=colour166]#[fg=colour255]#[bold]"
+	switch protection {
+	case "protected":
+		badge = "SANDBOXED"
+		badgeStyle = "#[bg=colour28]#[fg=colour255]#[bold]"
+	case "legacy_unverified":
+		badge = "LEGACY"
+		badgeStyle = "#[bg=colour196]#[fg=colour255]#[bold]"
+	}
+	sessionToken := "#{session_name}"
+	if useWatchName {
+		sessionToken = "#{?@taimux_watch_source,#{@taimux_watch_name},#{session_name}}"
+	}
+	left := fmt.Sprintf(
+		"#{?client_readonly,#[bg=colour196]#[fg=colour255]#[bold] TAIMUX WATCH #[default] %s %s #[default] #[fg=colour51]%s#[default] ,#[bg=colour28]#[fg=colour255]#[bold] TAIMUX INTERACTIVE #[default] %s %s #[default] #[fg=colour51]%s#[default] }",
+		badgeStyle, badge, sessionToken,
+		badgeStyle, badge, sessionToken,
+	)
+	right := "#{?client_readonly, #[fg=colour226][C-b d] Detach#[default] | #[fg=colour196]#[bold][C-k] EMERGENCY KILL , #[fg=colour226][C-b d] Detach#[default] }"
+	return left, right
+}
+
 // ConfigureWatchMode configures the status bar HUD and emergency Ctrl+K kill switch on the session.
 func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 	if !c.bound {
@@ -68,9 +102,7 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 		return err
 	}
 
-	hudLeft := "#{?client_readonly,#[bg=colour196]#[fg=colour255]#[bold] TAIMUX WATCH #[default] #[fg=colour51]#{session_name}#[default] ,#[bg=colour28]#[fg=colour255]#[bold] TAIMUX INTERACTIVE #[default] #[fg=colour51]#{session_name}#[default] }"
-	hudLeft = strings.ReplaceAll(hudLeft, "#{session_name}", "#{?@taimux_watch_source,#{@taimux_watch_name},#{session_name}}")
-	hudRight := "#{?client_readonly, #[fg=colour226][C-b d] Detach#[default] | #[fg=colour196]#[bold][C-k] EMERGENCY KILL , #[fg=colour226][C-b d] Detach#[default] }"
+	hudLeft, hudRight := formatWatchHUD(c.watchProtection(), true)
 	sessionID, stderr, err := c.run(ctx, false, "display-message", "-p", "-t", "="+name+":", "#{session_id}")
 	if err != nil {
 		return fmt.Errorf("resolve watch target: %w (%s)", err, strings.TrimSpace(stderr))
@@ -123,7 +155,7 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 	cmds := [][]string{
 		{"set-option", "-t", name, "status", "on"},
 		{"set-option", "-t", name, "status-style", "bg=colour235,fg=colour255"},
-		{"set-option", "-t", name, "status-left-length", "80"},
+		{"set-option", "-t", name, "status-left-length", "100"},
 		{"set-option", "-t", name, "status-right-length", "80"},
 		{"set-option", "-t", name, "status-left", hudLeft},
 		{"set-option", "-t", name, "status-right", hudRight},
@@ -140,7 +172,7 @@ func (c *Client) ConfigureWatchMode(ctx context.Context, name string) error {
 		{"set-option", "-t", watchID, "key-table", table},
 		{"set-option", "-t", watchID, "status", "on"},
 		{"set-option", "-t", watchID, "status-style", "bg=colour235,fg=colour255"},
-		{"set-option", "-t", watchID, "status-left-length", "80"},
+		{"set-option", "-t", watchID, "status-left-length", "100"},
 		{"set-option", "-t", watchID, "status-right-length", "80"},
 		{"set-option", "-t", watchID, "status-left", hudLeft},
 		{"set-option", "-t", watchID, "status-right", hudRight},

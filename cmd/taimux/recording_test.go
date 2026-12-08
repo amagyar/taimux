@@ -146,6 +146,10 @@ func TestCLILegacyRecordingIsReadOnlyOnUnrecordedReuse(t *testing.T) {
 	if err := os.WriteFile(".taimux.yaml", []byte("recording:\n  enabled: false\n  output_dir: recordings\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, _, err := executeCLI("trust", "."); err != nil {
+		t.Fatalf("trust temp dir: %v", err)
+	}
 	legacy := filepath.Join(work, "recordings", "dev")
 	if err := os.MkdirAll(filepath.Join(legacy, "frames"), 0o700); err != nil {
 		t.Fatal(err)

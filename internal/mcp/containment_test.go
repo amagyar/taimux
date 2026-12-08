@@ -102,6 +102,7 @@ func TestLiveMCPFullContainmentConformance(t *testing.T) {
 	cfg := config.Default()
 	cfg.Tmux.Socket = socket
 	cfg.Sandbox.AllowNetwork = false
+	cfg.MCP.AllowImageOverride = true
 	srv := NewServer(cfg, client)
 
 	// 1. Start full-containment session via MCP taimux_start.

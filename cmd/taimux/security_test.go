@@ -45,6 +45,10 @@ func TestCLIMixedPolicyNamespace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, ".taimux.yaml"), []byte("sandbox:\n  driver: auto\n  allow_network: false\n  writable_paths: [\".\"]\nrecording:\n  enabled: false\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, _, err := executeCLI("trust", work); err != nil {
+		t.Fatalf("trust work dir: %v", err)
+	}
 	socket := fmt.Sprintf("taimux-cli-mixed-%d", time.Now().UnixNano())
 	c, err := tmux.NewClient("", socket)
 	if err != nil {

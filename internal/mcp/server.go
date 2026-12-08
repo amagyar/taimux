@@ -174,17 +174,30 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			cmdSlice = []string{"/bin/sh", "-c", args.Command}
 		}
 		sbCfg := s.Config.Sandbox
+		hostMode := strings.ToLower(strings.TrimSpace(sbCfg.Containment))
+		if hostMode == "" {
+			hostMode = "native"
+		}
+		if sbCfg.Enabled && args.Sandbox != nil && !*args.Sandbox {
+			return errorToolResult(&app.Error{Code: "policy_violation", Message: "sandbox: MCP tool calls cannot disable host-enabled sandboxing"})
+		}
+		if reqMode := strings.ToLower(strings.TrimSpace(args.Containment)); reqMode != "" {
+			if sbCfg.Enabled && hostMode == "full" && reqMode == "native" {
+				return errorToolResult(&app.Error{Code: "policy_violation", Message: "containment: MCP tool calls cannot downgrade host containment from full to native"})
+			}
+			sbCfg.Containment = reqMode
+		}
+		if strings.TrimSpace(args.Image) != "" {
+			if !s.Config.MCP.AllowImageOverride {
+				return errorToolResult(&app.Error{Code: "policy_violation", Message: "image: container image override requires host mcp.allow_image_override: true"})
+			}
+			sbCfg.Image = strings.TrimSpace(args.Image)
+		}
 		if args.Sandbox != nil {
 			sbCfg.Enabled = *args.Sandbox
 		}
-		if strings.TrimSpace(args.Containment) != "" {
-			sbCfg.Containment = strings.TrimSpace(args.Containment)
-		}
 		if strings.TrimSpace(args.Engine) != "" {
 			sbCfg.Engine = strings.TrimSpace(args.Engine)
-		}
-		if strings.TrimSpace(args.Image) != "" {
-			sbCfg.Image = strings.TrimSpace(args.Image)
 		}
 		policy := sandbox.PolicyFromConfig(sbCfg, wd)
 		info, err := s.Service.Start(ctx, tmux.StartOptions{
@@ -234,6 +247,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			}
 		}
 		if args.All {
+			if !s.Config.MCP.AllowKillAll {
+				return errorToolResult(&app.Error{Code: "policy_violation", Message: "all: namespace-wide kill via MCP requires host mcp.allow_kill_all: true"})
+			}
 			if err := s.Service.KillAll(ctx); err != nil {
 				return errorToolResult(err)
 			}

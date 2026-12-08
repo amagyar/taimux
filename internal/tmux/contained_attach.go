@@ -90,12 +90,11 @@ func (f *watchInputFilter) ProcessByte(b byte) watchInputAction {
 }
 
 func (c *Client) configureContainedWatchHUD(ctx context.Context, name string) error {
-	hudLeft := "#{?client_readonly,#[bg=colour196]#[fg=colour255]#[bold] TAIMUX WATCH #[default] #[fg=colour51]#{session_name}#[default] ,#[bg=colour28]#[fg=colour255]#[bold] TAIMUX INTERACTIVE #[default] #[fg=colour51]#{session_name}#[default] }"
-	hudRight := "#{?client_readonly, #[fg=colour226][C-b d] Detach#[default] | #[fg=colour196]#[bold][C-k] EMERGENCY KILL , #[fg=colour226][C-b d] Detach#[default] }"
+	hudLeft, hudRight := formatWatchHUD(c.watchProtection(), false)
 	cmds := [][]string{
 		{"set-option", "-t", name, "status", "on"},
 		{"set-option", "-t", name, "status-style", "bg=colour235,fg=colour255"},
-		{"set-option", "-t", name, "status-left-length", "80"},
+		{"set-option", "-t", name, "status-left-length", "100"},
 		{"set-option", "-t", name, "status-right-length", "80"},
 		{"set-option", "-t", name, "status-left", hudLeft},
 		{"set-option", "-t", name, "status-right", hudRight},
