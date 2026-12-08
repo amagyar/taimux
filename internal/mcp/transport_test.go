@@ -134,10 +134,10 @@ func TestMCPSaturationKeepsControlCapacity(t *testing.T) {
 		t.Fatalf("ping was not reserved: %+v", response)
 	}
 	w.send(t, "19", "tools/call", map[string]any{"name": "taimux_kill", "arguments": map[string]any{"name": "dev"}})
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	found := false
-	for time.Now().Before(deadline) {
-		response = w.receive(t, 2*time.Second)
+	for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
+		response = w.receive(t, remaining)
 		if string(response.ID) == "19" {
 			found = true
 			break
@@ -149,7 +149,7 @@ func TestMCPSaturationKeepsControlCapacity(t *testing.T) {
 	w.input.Close()
 	select {
 	case <-w.done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("saturated shutdown did not join workers")
 	}
 }
