@@ -247,6 +247,11 @@ func (s *Service) Status(ctx context.Context, id string) (*Job, error) {
 			}
 			failure, _ := jobPath(dir, id, ".failure")
 			failureBytes, failureErr := os.ReadFile(failure)
+			if failureErr != nil {
+				if limitMarker, err := jobPath(dir, id, ".limit-exceeded"); err == nil {
+					failureBytes, failureErr = os.ReadFile(limitMarker)
+				}
+			}
 			if record.State == "running" || failureErr == nil {
 				record.State = "interrupted"
 				record.Reason = "session_ended"
@@ -691,8 +696,14 @@ func (c *controller) refreshLocked(ended bool) error {
 			}
 		}
 	} else if ended {
-		job.State = "interrupted"
-		job.Reason = "session_ended"
+		limitMarker, _ := jobPath(c.dir, job.ID, ".limit-exceeded")
+		if data, err := os.ReadFile(limitMarker); err == nil {
+			job.State = "failed"
+			job.Reason = strings.TrimSpace(string(data))
+		} else {
+			job.State = "interrupted"
+			job.Reason = "session_ended"
+		}
 		job.OutputIncomplete = true
 	}
 	if job.State == "running" && commandReplacesShell(job.Command) {

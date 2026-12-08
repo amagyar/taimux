@@ -254,6 +254,9 @@ func runCollector(client *tmux.Client, name, id string) error {
 					}
 				}
 				if int64(writeBytes) > count {
+					if limitMarker, err := jobPath(dir, active.ID, ".limit-exceeded"); err == nil {
+						_ = os.WriteFile(limitMarker, []byte("output_limit_exceeded"), 0600)
+					}
 					if index < 0 {
 						// The end frame already proves termination for finite output.
 						// Otherwise enforce the hard cap even when SIGINT is ignored.

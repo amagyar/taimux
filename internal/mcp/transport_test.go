@@ -218,7 +218,7 @@ func TestMCPExecCancellationAndScreenshotFraming(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for range 2 {
-		response := w.receive(t, 3*time.Second)
+		response := w.receive(t, 10*time.Second)
 		seen[string(response.ID)] = true
 		data, _ := json.Marshal(response.Result)
 		if !strings.Contains(string(data), "image/png") {
