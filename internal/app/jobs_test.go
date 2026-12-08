@@ -608,12 +608,17 @@ func TestDurableJobsStateOutputAndTimeout(t *testing.T) {
 			t.Fatalf("state lost: %+v", res)
 		}
 	}
-	res, err := s.Exec(ctx, tmux.ExecOptions{Session: "dev", Command: "printf before; sleep 0.3; printf after", Timeout: 50 * time.Millisecond})
+	gate := filepath.Join(t.TempDir(), "release-job")
+	gatedCmd := fmt.Sprintf("printf before; while [ ! -f %q ]; do sleep 0.05; done; printf after", gate)
+	res, err := s.Exec(ctx, tmux.ExecOptions{Session: "dev", Command: gatedCmd, Timeout: 100 * time.Millisecond})
 	if !errors.Is(err, tmux.ErrExecTimeout) || res == nil || res.JobID == "" || res.ExitCode != -1 {
 		t.Fatalf("unexpected timeout: %+v %v", res, err)
 	}
 	if _, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "echo must_not_queue"}); err == nil {
 		t.Fatal("overlapping job accepted")
+	}
+	if err := os.WriteFile(gate, []byte("go"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	job, err := s.WaitJob(ctx, res.JobID, 3*time.Second)
 	if err != nil {
