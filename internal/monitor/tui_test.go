@@ -302,3 +302,32 @@ func TestUIStateEmptyAndSmallTerminalRender(t *testing.T) {
 		t.Fatalf("expected empty state message, got:\n%s", frame)
 	}
 }
+
+func TestUIStateStatusBannerAutoClears(t *testing.T) {
+	ui := NewUIState("", 100, 24)
+	ui.ApplySnapshot(sampleSnapshot())
+	t0 := time.Now()
+
+	ui.SetStatus("Terminated stuck (UNRESTRICTED)", false, t0)
+	if !strings.Contains(render.StripANSI(ui.Render()), "Terminated stuck") {
+		t.Fatalf("expected status banner to render immediately")
+	}
+	// Still visible before TTL elapses.
+	if ui.ClearExpiredStatus(t0.Add(2 * time.Second)) {
+		t.Fatalf("status banner cleared too early")
+	}
+	// Clears once TTL elapses and restores shortcut bar.
+	if !ui.ClearExpiredStatus(t0.Add(statusInfoTTL)) {
+		t.Fatalf("expected status banner to clear after TTL")
+	}
+	if !strings.Contains(render.StripANSI(ui.Render()), "[j/k] Select") {
+		t.Fatalf("expected shortcuts bar restored after banner expiry")
+	}
+
+	// Also clears immediately on next user keypress.
+	ui.SetStatus("Refreshed", false, t0)
+	ui.HandleInput(InputEvent{Key: KeyRune, Rune: 'j'}, t0.Add(100*time.Millisecond))
+	if ui.StatusMsg != "" {
+		t.Fatalf("expected status banner cleared on next keypress, got %q", ui.StatusMsg)
+	}
+}

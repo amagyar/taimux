@@ -482,6 +482,26 @@ func shellJoin(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
+// configureInteractiveHUD configures the TAIMUX INTERACTIVE status bar HUD
+// (including the [C-b d] Detach hint) without altering interactive key bindings.
+func (c *Client) configureInteractiveHUD(ctx context.Context, name string) error {
+	hudLeft, hudRight := formatWatchHUD(c.watchProtection(), true)
+	cmds := [][]string{
+		{"set-option", "-t", name, "status", "on"},
+		{"set-option", "-t", name, "status-style", "bg=colour235,fg=colour255"},
+		{"set-option", "-t", name, "status-left-length", "100"},
+		{"set-option", "-t", name, "status-right-length", "80"},
+		{"set-option", "-t", name, "status-left", hudLeft},
+		{"set-option", "-t", name, "status-right", hudRight},
+	}
+	for _, args := range cmds {
+		if _, stderr, err := c.run(ctx, false, args...); err != nil {
+			return fmt.Errorf("configure interactive HUD (%v): %w (%s)", args, err, strings.TrimSpace(stderr))
+		}
+	}
+	return nil
+}
+
 // Attach connects the current terminal to the named session.
 // When opts.Watch is true, the client attaches in read-only + size-locked mode with the watch HUD and Ctrl+K kill switch.
 func (c *Client) Attach(ctx context.Context, opts AttachOptions) error {
@@ -509,6 +529,10 @@ func (c *Client) Attach(ctx context.Context, opts AttachOptions) error {
 
 	if opts.Watch {
 		if err := c.ConfigureWatchMode(ctx, name); err != nil {
+			return err
+		}
+	} else {
+		if err := c.configureInteractiveHUD(ctx, name); err != nil {
 			return err
 		}
 	}

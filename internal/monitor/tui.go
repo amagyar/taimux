@@ -17,6 +17,8 @@ import (
 const (
 	DefaultRefreshInterval = 500 * time.Millisecond
 	doubleClickThreshold   = 450 * time.Millisecond
+	statusInfoTTL          = 3 * time.Second
+	statusErrorTTL         = 5 * time.Second
 )
 
 // PaneFocus identifies which pane receives wheel/arrow scroll events.
@@ -86,6 +88,7 @@ type UIState struct {
 	KillConfirm       *KillTarget
 	StatusMsg         string
 	StatusIsErr       bool
+	StatusExpiresAt   time.Time
 	Width             int
 	Height            int
 
@@ -138,6 +141,37 @@ func (u *UIState) SelectedEntry() (SessionEntry, bool) {
 	return SessionEntry{}, false
 }
 
+// SetStatus displays a temporary bottom-bar notification that auto-clears
+// after a short TTL (3s for notices, 5s for errors) or on the next keypress.
+func (u *UIState) SetStatus(msg string, isErr bool, now time.Time) {
+	u.StatusMsg = msg
+	u.StatusIsErr = isErr
+	if msg == "" {
+		u.StatusExpiresAt = time.Time{}
+		return
+	}
+	ttl := statusInfoTTL
+	if isErr {
+		ttl = statusErrorTTL
+	}
+	u.StatusExpiresAt = now.Add(ttl)
+}
+
+// ClearExpiredStatus clears StatusMsg once its TTL has elapsed and reports
+// whether the status bar changed.
+func (u *UIState) ClearExpiredStatus(now time.Time) bool {
+	if u.StatusMsg == "" || u.StatusExpiresAt.IsZero() {
+		return false
+	}
+	if !now.Before(u.StatusExpiresAt) {
+		u.StatusMsg = ""
+		u.StatusIsErr = false
+		u.StatusExpiresAt = time.Time{}
+		return true
+	}
+	return false
+}
+
 // HandleInput updates UIState for a keyboard or SGR mouse event and returns any
 // external action (watch, attach, kill, refresh, quit) the runner should perform.
 func (u *UIState) HandleInput(ev InputEvent, now time.Time) UIAction {
@@ -154,12 +188,16 @@ func (u *UIState) HandleInput(ev InputEvent, now time.Time) UIAction {
 			return UIAction{Kind: ActionKill, Target: target}
 		case ev.Key == KeyEsc || ev.Key == KeyCtrlC || (ev.Key == KeyRune && (ev.Rune == 'n' || ev.Rune == 'N' || ev.Rune == 'q')):
 			u.KillConfirm = nil
-			u.StatusMsg = "Emergency kill canceled"
-			u.StatusIsErr = false
+			u.SetStatus("Emergency kill canceled", false, now)
 			return UIAction{Kind: ActionNone}
 		default:
 			return UIAction{Kind: ActionNone}
 		}
+	}
+
+	// Any new user interaction clears a stale status banner immediately.
+	if u.StatusMsg != "" {
+		u.SetStatus("", false, now)
 	}
 
 	// Help overlay closes on Esc, ?, or q.
@@ -275,8 +313,7 @@ func (u *UIState) HandleInput(ev InputEvent, now time.Time) UIAction {
 			}
 			return UIAction{Kind: ActionNone}
 		case 'r', 'R':
-			u.StatusMsg = "Refreshed"
-			u.StatusIsErr = false
+			u.SetStatus("Refreshed", false, now)
 			return UIAction{Kind: ActionRefresh}
 		}
 	}
@@ -577,8 +614,8 @@ func (u *UIState) renderHelpOverlay(lines []string, m layoutMetrics) {
 		"TAIMUX TOP -- KEYBOARD & MOUSE CONTROLS",
 		"---------------------------------------",
 		"j / k / Up / Down    Select session (or scroll focused pane)",
-		"Enter / w            Watch session read-only (`taimux attach -w`)",
-		"a                    Attach interactively (`taimux attach`)",
+		"Enter / w            Watch session read-only (`taimux attach -w`; C-b d to return)",
+		"a                    Attach interactively (`taimux attach`; C-b d to return)",
 		"Ctrl+K               Emergency kill (confirmation + immutable ID)",
 		"z / Esc              Toggle full-width preview zoom",
 		"h / l / J / K        Pan clipped preview viewport",
@@ -1074,11 +1111,15 @@ func Run(ctx context.Context, opts RunOptions) error {
 				draw()
 			}
 		case <-ticker.C:
+			if ui.ClearExpiredStatus(time.Now()) {
+				draw()
+			}
 			startPoll()
 		case <-refreshReq:
 			startPoll()
 		case snap := <-snapCh:
 			polling = false
+			ui.ClearExpiredStatus(time.Now())
 			ui.ApplySnapshot(snap)
 			draw()
 		case ev := <-inputCh:
@@ -1106,11 +1147,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 					}
 					stopReader, waitReader = startInputReader(opts.Stdin, inputCh)
 					if attachErr != nil {
-						ui.StatusMsg = fmt.Sprintf("Attach failed: %v", attachErr)
-						ui.StatusIsErr = true
+						ui.SetStatus(fmt.Sprintf("Attach failed: %v", attachErr), true, time.Now())
 					} else {
-						ui.StatusMsg = fmt.Sprintf("Returned from %s", action.Target.Name)
-						ui.StatusIsErr = false
+						ui.SetStatus(fmt.Sprintf("Returned from %s", action.Target.Name), false, time.Now())
 					}
 					lastFrame = ""
 					ui.ApplySnapshot(opts.Collector.Collect(ctx, ui.Selected, ui.EventsOpen))
@@ -1122,11 +1161,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 					killErr := opts.KillFunc(killCtx, action.Target.Namespace, action.Target.Name, action.Target.SessionID)
 					cancel()
 					if killErr != nil {
-						ui.StatusMsg = fmt.Sprintf("Kill failed: %v", killErr)
-						ui.StatusIsErr = true
+						ui.SetStatus(fmt.Sprintf("Kill failed: %v", killErr), true, time.Now())
 					} else {
-						ui.StatusMsg = fmt.Sprintf("Terminated %s (%s)", action.Target.Name, action.Target.Badge)
-						ui.StatusIsErr = false
+						ui.SetStatus(fmt.Sprintf("Terminated %s (%s)", action.Target.Name, action.Target.Badge), false, time.Now())
 					}
 					ui.ApplySnapshot(opts.Collector.Collect(ctx, ui.Selected, ui.EventsOpen))
 					draw()
