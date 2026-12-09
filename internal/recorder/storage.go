@@ -131,6 +131,9 @@ func InitRun(outputDir string, opts InitOptions) (*Recorder, error) {
 	if err := writeExclusive(run, "events.jsonl", nil); err != nil {
 		return nil, err
 	}
+	if err := writeExclusive(run, "run.lock", nil); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	ns := normalizeNamespace(opts.Namespace)
 	var shotCopy *config.ScreenshotConfig

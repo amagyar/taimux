@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -240,7 +241,7 @@ func (c *Client) launchServer(ctx context.Context, p sandbox.Policy, rec *sessio
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	deadline := time.NewTimer(3 * time.Second)
+	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	for {
 		if _, err := os.Stat(rec.Endpoint); err == nil {
@@ -252,10 +253,15 @@ func (c *Client) launchServer(ctx context.Context, p sandbox.Policy, rec *sessio
 			if !ok || fi.Mode()&os.ModeSocket == 0 {
 				return fmt.Errorf("server endpoint is not a Unix socket")
 			}
-			rec.SocketDevice = uint64(stat.Dev)
-			rec.SocketInode = stat.Ino
-			rec.Server, err = identifyProcess(cmd.Process.Pid)
-			return err
+			// Wait until tmux has called listen(2) on the bound socket so immediate
+			// client connections do not hit ECONNREFUSED under load.
+			if conn, dialErr := net.DialTimeout("unix", rec.Endpoint, 200*time.Millisecond); dialErr == nil {
+				_ = conn.Close()
+				rec.SocketDevice = uint64(stat.Dev)
+				rec.SocketInode = stat.Ino
+				rec.Server, err = identifyProcess(cmd.Process.Pid)
+				return err
+			}
 		}
 		select {
 		case err := <-ended:

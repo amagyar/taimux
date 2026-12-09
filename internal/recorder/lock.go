@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 )
 
 // lockRootFile acquires a flock advisory lock on name inside root using O_NOFOLLOW.
@@ -17,7 +18,21 @@ func lockRootFile(root *os.Root, name string, shared bool, create bool) (func(),
 	} else if shared {
 		flags = os.O_RDONLY | syscall.O_NOFOLLOW
 	}
-	f, err := root.OpenFile(name, flags, 0o600)
+	var (
+		f   *os.File
+		err error
+	)
+	attempts := 1
+	if create {
+		attempts = 5
+	}
+	for i := 0; i < attempts; i++ {
+		f, err = root.OpenFile(name, flags, 0o600)
+		if err == nil || !create || !os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(time.Duration(i+1) * 5 * time.Millisecond)
+	}
 	if err != nil {
 		if !create && os.IsNotExist(err) {
 			return func() {}, nil
