@@ -59,12 +59,25 @@ func TestMonitorLiveMultiNamespaceRequireWatcherAndKillByID(t *testing.T) {
 		t.Fatalf("Start sessB failed: %v", err)
 	}
 
-	// Give sessA a brief moment to print its greeting.
-	time.Sleep(150 * time.Millisecond)
-
-	// Collector with no ExplicitNamespace must discover both nsA and nsB.
+	// Collector with no ExplicitNamespace must discover both nsA and nsB and
+	// observe MONITOR_LIVE_OK once the shell prints its greeting.
 	collector := NewCollector(CollectorOptions{})
-	snap := collector.Collect(ctx, SessionKey{Namespace: nsA, ID: sessA.ID}, true)
+	var (
+		snap  BoardSnapshot
+		plain string
+		vp    PreviewViewport
+	)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		snap = collector.Collect(ctx, SessionKey{Namespace: nsA, ID: sessA.ID}, true)
+		lines, curVP := RenderPreviewLines(snap.Preview, 60, 10, 0, 0)
+		vp = curVP
+		plain = render.StripANSI(strings.Join(lines, "\n"))
+		if strings.Contains(plain, "MONITOR_LIVE_OK") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 
 	foundA, foundB := false, false
 	for _, s := range snap.Sessions {
@@ -86,11 +99,9 @@ func TestMonitorLiveMultiNamespaceRequireWatcherAndKillByID(t *testing.T) {
 	}
 
 	// Safe preview rendering of the live session contains MONITOR_LIVE_OK.
-	lines, vp := RenderPreviewLines(snap.Preview, 60, 10, 0, 0)
 	if !vp.Clipped {
 		t.Fatalf("expected clipped viewport for 60x10 over 100x30, got %+v", vp)
 	}
-	plain := render.StripANSI(strings.Join(lines, "\n"))
 	if !strings.Contains(plain, "MONITOR_LIVE_OK") {
 		t.Fatalf("expected live preview to include MONITOR_LIVE_OK, got:\n%s", plain)
 	}

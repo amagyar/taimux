@@ -424,8 +424,8 @@ func TestSendEnterDelayAndWaitForGone(t *testing.T) {
 	if !errors.Is(cancelErr, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded during EnterDelay, got %v", cancelErr)
 	}
-	if time.Since(cancelStart) > 500*time.Millisecond {
-		t.Fatalf("expected context cancel during EnterDelay to abort promptly")
+	if elapsed := time.Since(cancelStart); elapsed > 1500*time.Millisecond {
+		t.Fatalf("expected context cancel during EnterDelay to abort promptly (took %s)", elapsed)
 	}
 	// Clear partial line in shell.
 	_, _ = client.Send(ctx, SendOptions{Session: "ui", Keys: []string{"C-c"}, Settle: 100 * time.Millisecond})

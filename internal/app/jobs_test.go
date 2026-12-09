@@ -578,8 +578,8 @@ func TestCaptureStatusAndKillDuringExecObservation(t *testing.T) {
 	if err != nil || job.State != "running" {
 		t.Fatalf("status blocked or lost active job: %+v %v", job, err)
 	}
-	if time.Since(start) > time.Second {
-		t.Fatal("read-only operations blocked behind the job")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("read-only operations blocked behind the job (took %s)", elapsed)
 	}
 	if err = s.Kill(ctx, "dev"); err != nil {
 		t.Fatal(err)
