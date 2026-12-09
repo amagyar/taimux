@@ -23,4 +23,4 @@
 ## 4. End-to-End Verification & OpenSSF Best Practices Follow-Up
 
 - [x] 4.1 Run full local verification (`go test ./...`, `go test -race ./internal/app ./internal/tmux ./internal/mcp ./internal/recorder ./cmd/taimux`, `go vet ./...`) and confirm all suites pass.
-- [ ] 4.2 Verify the PR/push run on GitHub Actions confirms `security.yml` (`native` + `linux-containment` for `docker` and `podman`), `codeql.yml`, and `scorecard.yml` all pass under `harden-runner` `block` mode, and record the updated Scorecard score and `bestpractices.dev` (project `17765`) baseline status.
+- [x] 4.2 Verify the PR/push run on GitHub Actions confirms `security.yml` (`native` + `linux-containment` for `docker` and `podman`), `codeql.yml`, and `scorecard.yml` all pass under `harden-runner` `block` mode, and record the updated Scorecard score and `bestpractices.dev` (project `17765`) baseline status.
