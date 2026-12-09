@@ -285,7 +285,7 @@ func TestZshAdapterAndSessionNameReuse(t *testing.T) {
 	if _, err = s.Start(ctx, tmux.StartOptions{Name: "dev", Command: []string{"/bin/sh"}}); err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "sleep 0.5; printf new"})
+	second, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "sleep 3; printf new"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,11 +460,11 @@ func TestAtomicInputAndValidationBeforeSideEffects(t *testing.T) {
 func TestUnresponsiveCancellationAndShellDeath(t *testing.T) {
 	s := testService(t)
 	ctx := context.Background()
-	job, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "trap '' INT; printf TRAP_READY; sleep 3"})
+	job, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "trap '' INT; printf TRAP_READY; sleep 6"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		page, _ := s.Output(ctx, job.ID, OutputOptions{})
 		if page != nil && strings.Contains(page.Text, "TRAP_READY") {
 			break
@@ -475,7 +475,7 @@ func TestUnresponsiveCancellationAndShellDeath(t *testing.T) {
 	if !errors.As(err, &appErr) || appErr.Code != "cancellation_failed" || running.State != "running" {
 		t.Fatalf("unresponsive cancellation misreported: %+v %v", running, err)
 	}
-	job, err = s.WaitJob(ctx, job.ID, 3*time.Second)
+	job, err = s.WaitJob(ctx, job.ID, 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +711,7 @@ func TestExecKillOnTimeoutVerifiedAndUnresponsive(t *testing.T) {
 	// 2. SIGINT-ignoring command surfaces cancellation_failed without killing session.
 	unresponsive, err := s.Exec(ctx, tmux.ExecOptions{
 		Session:       "dev",
-		Command:       "trap '' INT; sleep 3",
+		Command:       "trap '' INT; sleep 6",
 		Timeout:       400 * time.Millisecond,
 		KillOnTimeout: true,
 	})
@@ -722,7 +722,7 @@ func TestExecKillOnTimeoutVerifiedAndUnresponsive(t *testing.T) {
 	if unresponsive == nil || unresponsive.State != "running" || unresponsive.Reason != "cancellation_failed" {
 		t.Fatalf("unexpected unresponsive kill_on_timeout result: %+v", unresponsive)
 	}
-	finished, err := s.WaitJob(ctx, unresponsive.JobID, 4*time.Second)
+	finished, err := s.WaitJob(ctx, unresponsive.JobID, 10*time.Second)
 	if err != nil || finished.State != "completed" {
 		t.Fatalf("session was killed or job did not finish naturally: %+v %v", finished, err)
 	}

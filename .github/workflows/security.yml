@@ -30,7 +30,9 @@ jobs:
             raw.githubusercontent.com:443
             azure.archive.ubuntu.com:80
             security.ubuntu.com:80
+            security.ubuntu.com:443
             archive.ubuntu.com:80
+            archive.ubuntu.com:443
             proxy.golang.org:443
             sum.golang.org:443
             storage.googleapis.com:443
@@ -89,7 +91,9 @@ jobs:
             raw.githubusercontent.com:443
             azure.archive.ubuntu.com:80
             security.ubuntu.com:80
+            security.ubuntu.com:443
             archive.ubuntu.com:80
+            archive.ubuntu.com:443
             proxy.golang.org:443
             sum.golang.org:443
             storage.googleapis.com:443

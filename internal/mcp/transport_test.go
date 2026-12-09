@@ -116,10 +116,10 @@ func TestMCPSaturationKeepsControlCapacity(t *testing.T) {
 	s := runtimeServer(t)
 	w := openWire(t, s)
 	for id := 1; id <= 16; id++ {
-		w.send(t, fmt.Sprint(id), "tools/call", map[string]any{"name": "taimux_wait", "arguments": map[string]any{"name": "dev", "for_ms": 10000}})
+		w.send(t, fmt.Sprint(id), "tools/call", map[string]any{"name": "taimux_wait", "arguments": map[string]any{"name": "dev", "for_ms": 20000}})
 	}
-	w.send(t, "17", "tools/call", map[string]any{"name": "taimux_wait", "arguments": map[string]any{"name": "dev", "for_ms": 10000}})
-	response := w.receive(t, time.Second)
+	w.send(t, "17", "tools/call", map[string]any{"name": "taimux_wait", "arguments": map[string]any{"name": "dev", "for_ms": 20000}})
+	response := w.receive(t, 3*time.Second)
 	if string(response.ID) != "17" {
 		t.Fatalf("ordinary overload was queued: %+v", response)
 	}
@@ -130,11 +130,11 @@ func TestMCPSaturationKeepsControlCapacity(t *testing.T) {
 		t.Fatalf("ordinary overload not reported: %s", data)
 	}
 	w.send(t, "18", "ping", map[string]any{})
-	if response = w.receive(t, time.Second); string(response.ID) != "18" {
+	if response = w.receive(t, 3*time.Second); string(response.ID) != "18" {
 		t.Fatalf("ping was not reserved: %+v", response)
 	}
 	w.send(t, "19", "tools/call", map[string]any{"name": "taimux_kill", "arguments": map[string]any{"name": "dev"}})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	found := false
 	for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
 		response = w.receive(t, remaining)

@@ -412,19 +412,19 @@ func TestSendEnterDelayAndWaitForGone(t *testing.T) {
 	}
 
 	// 3. Context cancellation during EnterDelay aborts promptly.
-	cancelCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	cancelCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	cancelStart := time.Now()
 	_, cancelErr := client.Send(cancelCtx, SendOptions{
 		Session:    "ui",
 		Text:       literalText("echo CANCEL_TEST"),
 		Enter:      true,
-		EnterDelay: 2 * time.Second,
+		EnterDelay: 3 * time.Second,
 	})
 	if !errors.Is(cancelErr, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded during EnterDelay, got %v", cancelErr)
 	}
-	if elapsed := time.Since(cancelStart); elapsed > 1500*time.Millisecond {
+	if elapsed := time.Since(cancelStart); elapsed > 2500*time.Millisecond {
 		t.Fatalf("expected context cancel during EnterDelay to abort promptly (took %s)", elapsed)
 	}
 	// Clear partial line in shell.

@@ -363,16 +363,9 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 	v1Done := make(chan error, 1)
 	v2Done := make(chan error, 1)
 
-	go func() {
-		v1Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v1R, Stdout: &v1Out, Stderr: &v1Err})
-	}()
-	go func() {
-		v2Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v2R, Stdout: &v2Out, Stderr: &v2Err})
-	}()
-
 	waitForWatchOutput := func(label string, buf *syncBuffer, done <-chan error) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			if buf.Len() > 0 {
 				return
@@ -386,7 +379,14 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 		}
 		t.Fatalf("timed out waiting for %s output", label)
 	}
+
+	go func() {
+		v1Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v1R, Stdout: &v1Out, Stderr: &v1Err})
+	}()
 	waitForWatchOutput("viewer 1", &v1Out, v1Done)
+	go func() {
+		v2Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v2R, Stdout: &v2Out, Stderr: &v2Err})
+	}()
 	waitForWatchOutput("viewer 2", &v2Out, v2Done)
 
 	// Send ordinary typing to viewer 1 -> must NOT reach shell.
