@@ -64,25 +64,22 @@ func TestMCPStartContainmentValidation(t *testing.T) {
 }
 
 func TestLiveMCPFullContainmentConformance(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("live Podman macOS conformance test runs on darwin")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	p := sandbox.Policy{
-		Enabled:       true,
-		Containment:   sandbox.ContainmentFull,
-		Engine:        sandbox.EnginePodman,
-		AllowNetwork:  false,
-		Image:         "localhost/taimux-sandbox:latest",
-		WritablePaths: []string{"."},
-	}
+	p, required := sandbox.ConformancePolicyFromEnv()
 	adapter, _, err := sandbox.ResolveFullEngine(ctx, p, runtime.GOOS, sandbox.OSCommandRunner{}, sandbox.DefaultCapabilityMatrix)
 	if err != nil {
-		t.Skipf("Podman unavailable: %v", err)
+		if required {
+			t.Fatalf("required full-containment engine %q unavailable on %s: %v", p.Engine, runtime.GOOS, err)
+		}
+		t.Skipf("%s unavailable on %s: %v", p.Engine, runtime.GOOS, err)
 	}
+	p.Engine = adapter.Engine
 	if _, err := sandbox.ResolveAndProbeImage(ctx, adapter, p.EffectiveImage(), nil); err != nil {
+		if required {
+			t.Fatalf("required conformance image %q unavailable on %s/%s: %v", p.EffectiveImage(), adapter.Engine, runtime.GOOS, err)
+		}
 		t.Skipf("image unavailable: %v", err)
 	}
 
@@ -113,8 +110,8 @@ func TestLiveMCPFullContainmentConformance(t *testing.T) {
 			"workdir":     workDir,
 			"sandbox":     true,
 			"containment": "full",
-			"engine":      "podman",
-			"image":       "localhost/taimux-sandbox:latest",
+			"engine":      p.Engine,
+			"image":       p.EffectiveImage(),
 		},
 	})
 	startResp := srv.HandleRequest(ctx, Request{JSONRPC: "2.0", ID: json.RawMessage(`10`), Method: "tools/call", Params: startParams})

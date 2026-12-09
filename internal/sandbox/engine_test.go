@@ -50,19 +50,39 @@ func TestEngineAdapterCapabilityGateAndFixtures(t *testing.T) {
 		t.Fatalf("expected unreachable VM error, got %v", err)
 	}
 
-	// 3. Unverified combination (e.g. docker on darwin, or podman on linux) is rejected even if binary is installed & reachable.
+	// 3. Unverified combination (e.g. docker on darwin) is rejected even if binary is installed & reachable.
 	healthyRunner := &fakeRunner{
 		bins: map[string]string{"docker": "/usr/local/bin/docker", "podman": "/usr/bin/podman"},
-		runFunc: func(_ context.Context, _ string, _ ...string) (string, string, error) {
+		runFunc: func(_ context.Context, name string, _ ...string) (string, string, error) {
+			if strings.HasSuffix(name, "docker") {
+				return `{"ID":"docker-linux-id","Name":"linux-host"}`, "", nil
+			}
 			return `{"host":{"hostname":"test-vm","remoteSocket":{"path":"/run/podman.sock"}}}`, "", nil
 		},
 	}
 	dockerPolicy := Policy{Enabled: true, Containment: ContainmentFull, Engine: EngineDocker, AllowNetwork: false}
 	if _, _, err := ResolveFullEngine(context.Background(), dockerPolicy, "darwin", healthyRunner, DefaultCapabilityMatrix); err == nil || !strings.Contains(err.Error(), "not been verified") {
-		t.Fatalf("expected unverified docker error, got %v", err)
+		t.Fatalf("expected unverified docker/darwin error, got %v", err)
 	}
-	if _, _, err := ResolveFullEngine(context.Background(), p, "linux", healthyRunner, DefaultCapabilityMatrix); err == nil || !strings.Contains(err.Error(), "not been verified") {
-		t.Fatalf("expected unverified linux podman error, got %v", err)
+
+	// 3b. Verified Linux podman and docker combinations succeed for both AllowNetwork=false and true.
+	for _, tc := range []struct {
+		engine       string
+		allowNetwork bool
+	}{
+		{EnginePodman, false},
+		{EnginePodman, true},
+		{EngineDocker, false},
+		{EngineDocker, true},
+	} {
+		lp := Policy{Enabled: true, Containment: ContainmentFull, Engine: tc.engine, AllowNetwork: tc.allowNetwork}
+		a, st, err := ResolveFullEngine(context.Background(), lp, "linux", healthyRunner, DefaultCapabilityMatrix)
+		if err != nil {
+			t.Fatalf("expected verified %s/linux (allow_network=%v) to succeed: %v", tc.engine, tc.allowNetwork, err)
+		}
+		if a.Engine != tc.engine || !st.Reachable {
+			t.Fatalf("unexpected resolved engine/status for %s/linux: %+v %+v", tc.engine, a, st)
+		}
 	}
 
 	// 4. Verified combination succeeds and extracts stable EngineContext.

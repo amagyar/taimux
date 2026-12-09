@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -198,6 +200,10 @@ func isForbiddenHostMount(absPath, protectedRoot string) bool {
 // BuildContainerLaunchArgs builds the structured-argv `run -d` invocation for a dedicated
 // full-containment session container.
 func BuildContainerLaunchArgs(cfg ContainerLaunchConfig) ([]string, []ContainerMount, string, error) {
+	return buildContainerLaunchArgsForOS(cfg, runtime.GOOS)
+}
+
+func buildContainerLaunchArgsForOS(cfg ContainerLaunchConfig, goos string) ([]string, []ContainerMount, string, error) {
 	if err := cfg.Policy.Validate(); err != nil {
 		return nil, nil, "", err
 	}
@@ -236,12 +242,70 @@ func BuildContainerLaunchArgs(cfg ContainerLaunchConfig) ([]string, []ContainerM
 		}
 		args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s,%s", m.HostPath, m.GuestPath, mode))
 	}
+	if goos == "linux" {
+		for _, mask := range discoverHostSocketMasks(mounts) {
+			args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s,ro", mask.HostPath, mask.GuestPath))
+		}
+	}
 	args = append(args,
 		"--entrypoint", cfg.Image.TmuxPath,
 		cfg.Image.ImageID,
 		"-D", "-S", ContainerSocketPath, "-f", "/dev/null",
 	)
 	return args, mounts, hostWorkDir, nil
+}
+
+// discoverHostSocketMasks scans mounted host paths on shared-kernel Linux hosts for
+// pre-existing Unix domain sockets (S_IFSOCK) and returns read-only /dev/null bind
+// mounts that mask those paths inside the container.
+func discoverHostSocketMasks(mounts []ContainerMount) []ContainerMount {
+	var masks []ContainerMount
+	seenGuest := make(map[string]bool)
+	addMask := func(guestPath string) {
+		if guestPath == "" || seenGuest[guestPath] {
+			return
+		}
+		seenGuest[guestPath] = true
+		masks = append(masks, ContainerMount{
+			HostPath:  "/dev/null",
+			GuestPath: guestPath,
+			ReadOnly:  true,
+		})
+	}
+
+	for _, m := range mounts {
+		info, err := os.Lstat(m.HostPath)
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSocket != 0 {
+			addMask(m.GuestPath)
+			continue
+		}
+		if !info.IsDir() {
+			continue
+		}
+		_ = filepath.WalkDir(m.HostPath, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if d.IsDir() && d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if d.Type()&os.ModeSocket != 0 {
+				rel, relErr := filepath.Rel(m.HostPath, p)
+				if relErr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+					guestPath := filepath.ToSlash(filepath.Join(m.GuestPath, rel))
+					addMask(guestPath)
+				}
+			}
+			return nil
+		})
+	}
+	return masks
 }
 
 // LaunchProvisionalContainer starts a dedicated container running the foreground tmux server

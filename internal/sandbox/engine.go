@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -59,12 +60,12 @@ var DefaultCapabilityMatrix = map[CapabilityKey]CapabilityEntry{
 		Reason:   "verified via Podman macOS VM conformance (isolated network namespace, read-only rootfs, VirtioFS host-socket isolation)",
 	},
 	{Engine: EnginePodman, GOOS: "linux", AllowNetwork: false}: {
-		Verified: false,
-		Reason:   "Podman on Linux has not been verified by a live Linux conformance run in this build",
+		Verified: true,
+		Reason:   "verified via Podman Linux conformance (network=none, read-only rootfs, pre-launch workspace socket masking)",
 	},
 	{Engine: EnginePodman, GOOS: "linux", AllowNetwork: true}: {
-		Verified: false,
-		Reason:   "Podman on Linux has not been verified by a live Linux conformance run in this build",
+		Verified: true,
+		Reason:   "verified via Podman Linux conformance (isolated network namespace, read-only rootfs, pre-launch workspace socket masking)",
 	},
 	{Engine: EngineDocker, GOOS: "darwin", AllowNetwork: false}: {
 		Verified: false,
@@ -75,12 +76,12 @@ var DefaultCapabilityMatrix = map[CapabilityKey]CapabilityEntry{
 		Reason:   "Docker on macOS has not been verified by a live conformance run in this build",
 	},
 	{Engine: EngineDocker, GOOS: "linux", AllowNetwork: false}: {
-		Verified: false,
-		Reason:   "Docker on Linux has not been verified by a live conformance run in this build",
+		Verified: true,
+		Reason:   "verified via Docker Linux conformance (network=none, read-only rootfs, pre-launch workspace socket masking)",
 	},
 	{Engine: EngineDocker, GOOS: "linux", AllowNetwork: true}: {
-		Verified: false,
-		Reason:   "Docker on Linux has not been verified by a live conformance run in this build",
+		Verified: true,
+		Reason:   "verified via Docker Linux conformance (isolated network namespace, read-only rootfs, pre-launch workspace socket masking)",
 	},
 }
 
@@ -235,4 +236,31 @@ func ResolveFullEngine(ctx context.Context, p Policy, goos string, runner Comman
 		return nil, EngineStatus{}, fmt.Errorf("no verified full-containment engine available for platform=%s allow_network=%v", goos, p.AllowNetwork)
 	}
 	return nil, EngineStatus{Engine: requested, Reason: strings.Join(reasons, "; ")}, fmt.Errorf("full containment unavailable (refusing native fallback): %s", strings.Join(reasons, "; "))
+}
+
+// ConformancePolicyFromEnv returns the full-containment policy used by live conformance tests.
+// When TAIMUX_CONFORMANCE_ENGINE is explicitly set (e.g. in CI), required is true so missing
+// runtimes or images fail the test rather than silently skipping.
+func ConformancePolicyFromEnv() (Policy, bool) {
+	eng := strings.ToLower(strings.TrimSpace(os.Getenv("TAIMUX_CONFORMANCE_ENGINE")))
+	required := eng != ""
+	if eng == "" {
+		if runtime.GOOS == "linux" {
+			eng = EngineAuto
+		} else {
+			eng = EnginePodman
+		}
+	}
+	img := strings.TrimSpace(os.Getenv("TAIMUX_CONFORMANCE_IMAGE"))
+	if img == "" {
+		img = "localhost/taimux-sandbox:latest"
+	}
+	return Policy{
+		Enabled:       true,
+		Containment:   ContainmentFull,
+		Engine:        eng,
+		AllowNetwork:  false,
+		Image:         img,
+		WritablePaths: []string{"."},
+	}, required
 }

@@ -75,6 +75,90 @@ func TestContainerMountPolicyPlanAndForbiddenPaths(t *testing.T) {
 	}
 }
 
+func TestLinuxHostSocketMaskingInLaunchArgs(t *testing.T) {
+	workDir, err := os.MkdirTemp("/tmp", "tmx-sockmask-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
+
+	// Create a real Unix socket at workspace root and inside a nested subdir.
+	rootSock := filepath.Join(workDir, "host-control.sock")
+	ln1, err := net.Listen("unix", rootSock)
+	if err != nil {
+		t.Skipf("cannot create unix socket in test environment: %v", err)
+	}
+	defer ln1.Close()
+
+	nestedDir := filepath.Join(workDir, "sub")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedSock := filepath.Join(nestedDir, "nested.sock")
+	ln2, err := net.Listen("unix", nestedSock)
+	if err != nil {
+		t.Skipf("cannot create nested unix socket: %v", err)
+	}
+	defer ln2.Close()
+
+	// Create a .git directory with a socket to verify .git is skipped.
+	gitDir := filepath.Join(workDir, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitSock := filepath.Join(gitDir, "ignored.sock")
+	if lnGit, err := net.Listen("unix", gitSock); err == nil {
+		defer lnGit.Close()
+	}
+
+	cfg := ContainerLaunchConfig{
+		Namespace:      "test-ns",
+		SessionID:      "sess-mask",
+		SessionName:    "mask",
+		OwnershipLabel: "own-mask",
+		PolicyVersion:  1,
+		Policy: Policy{
+			Enabled:       true,
+			Containment:   ContainmentFull,
+			Engine:        EngineDocker,
+			AllowNetwork:  false,
+			WorkDir:       workDir,
+			WritablePaths: []string{"."},
+		},
+		Image: ImageProbeResult{
+			ImageRef:     "localhost/taimux-sandbox:latest",
+			ImageID:      "sha256:deadbeef",
+			TmuxPath:     "/usr/bin/tmux",
+			DefaultShell: "/bin/bash",
+		},
+	}
+
+	linuxArgs, _, _, err := buildContainerLaunchArgsForOS(cfg, "linux")
+	if err != nil {
+		t.Fatalf("buildContainerLaunchArgsForOS(linux) failed: %v", err)
+	}
+	linuxJoined := strings.Join(linuxArgs, " ")
+	for _, want := range []string{
+		"type=bind,src=/dev/null,dst=/workspace/host-control.sock,ro",
+		"type=bind,src=/dev/null,dst=/workspace/sub/nested.sock,ro",
+	} {
+		if !strings.Contains(linuxJoined, want) {
+			t.Fatalf("expected Linux launch args to contain socket mask %q, got: %s", want, linuxJoined)
+		}
+	}
+	if strings.Contains(linuxJoined, ".git/ignored.sock") {
+		t.Fatalf("expected .git directory to be skipped during socket discovery, got: %s", linuxJoined)
+	}
+
+	darwinArgs, _, _, err := buildContainerLaunchArgsForOS(cfg, "darwin")
+	if err != nil {
+		t.Fatalf("buildContainerLaunchArgsForOS(darwin) failed: %v", err)
+	}
+	if strings.Contains(strings.Join(darwinArgs, " "), "src=/dev/null") {
+		t.Fatalf("expected darwin launch args not to emit /dev/null socket masks, got: %v", darwinArgs)
+	}
+}
+
 func TestProvisionalContainerFailureCleansUpByImmutableID(t *testing.T) {
 	workDir := t.TempDir()
 	var removedIDs []string
@@ -131,26 +215,23 @@ func TestProvisionalContainerFailureCleansUpByImmutableID(t *testing.T) {
 }
 
 func TestLiveContainerLaunchAndPolicyEnforcement(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("live Podman macOS conformance test runs on darwin")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	policy := Policy{
-		Enabled:       true,
-		Containment:   ContainmentFull,
-		Engine:        EnginePodman,
-		AllowNetwork:  false,
-		Image:         "localhost/taimux-sandbox:latest",
-		WritablePaths: []string{"."},
-	}
+	policy, required := ConformancePolicyFromEnv()
 	adapter, _, err := ResolveFullEngine(ctx, policy, runtime.GOOS, OSCommandRunner{}, DefaultCapabilityMatrix)
 	if err != nil {
-		t.Skipf("skipping live container test (Podman unreachable in current environment): %v", err)
+		if required {
+			t.Fatalf("required full-containment engine %q unavailable on %s: %v", policy.Engine, runtime.GOOS, err)
+		}
+		t.Skipf("skipping live container test (%s unavailable on %s): %v", policy.Engine, runtime.GOOS, err)
 	}
+	policy.Engine = adapter.Engine
 	img, err := ResolveAndProbeImage(ctx, adapter, policy.EffectiveImage(), nil)
 	if err != nil {
+		if required {
+			t.Fatalf("required conformance image %q unavailable on %s/%s: %v", policy.EffectiveImage(), adapter.Engine, runtime.GOOS, err)
+		}
 		t.Skipf("skipping live container test (image %q unavailable): %v", policy.EffectiveImage(), err)
 	}
 

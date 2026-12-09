@@ -90,25 +90,22 @@ func TestDoctorReportsContainmentFieldsAndMixedModeJSON(t *testing.T) {
 }
 
 func TestLiveCLIFullContainmentConformance(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("live Podman macOS conformance test runs on darwin")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	p := sandbox.Policy{
-		Enabled:       true,
-		Containment:   sandbox.ContainmentFull,
-		Engine:        sandbox.EnginePodman,
-		AllowNetwork:  false,
-		Image:         "localhost/taimux-sandbox:latest",
-		WritablePaths: []string{"."},
-	}
+	p, required := sandbox.ConformancePolicyFromEnv()
 	adapter, _, err := sandbox.ResolveFullEngine(ctx, p, runtime.GOOS, sandbox.OSCommandRunner{}, sandbox.DefaultCapabilityMatrix)
 	if err != nil {
-		t.Skipf("Podman unavailable: %v", err)
+		if required {
+			t.Fatalf("required full-containment engine %q unavailable on %s: %v", p.Engine, runtime.GOOS, err)
+		}
+		t.Skipf("%s unavailable on %s: %v", p.Engine, runtime.GOOS, err)
 	}
+	p.Engine = adapter.Engine
 	if _, err := sandbox.ResolveAndProbeImage(ctx, adapter, p.EffectiveImage(), nil); err != nil {
+		if required {
+			t.Fatalf("required conformance image %q unavailable on %s/%s: %v", p.EffectiveImage(), adapter.Engine, runtime.GOOS, err)
+		}
 		t.Skipf("image unavailable: %v", err)
 	}
 
@@ -131,7 +128,7 @@ func TestLiveCLIFullContainmentConformance(t *testing.T) {
 	t.Cleanup(func() { _, _, _ = runCLI("kill", "--all") })
 
 	// 1. Start full-containment session via CLI flags.
-	startOut, startErr, err := runCLI("start", "clibox", "--sandbox", "--containment", "full", "--sandbox-engine", "podman", "--sandbox-image", "localhost/taimux-sandbox:latest", "--workdir", workDir, "--cols", "88", "--rows", "26", "--format", "json")
+	startOut, startErr, err := runCLI("start", "clibox", "--sandbox", "--containment", "full", "--sandbox-engine", p.Engine, "--sandbox-image", p.EffectiveImage(), "--workdir", workDir, "--cols", "88", "--rows", "26", "--format", "json")
 	if err != nil {
 		t.Fatalf("CLI start full failed: %v (stderr=%s)", err, startErr)
 	}

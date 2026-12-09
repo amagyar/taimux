@@ -14,33 +14,30 @@ import (
 	"github.com/adev/taimux/internal/sandbox"
 )
 
-func requireLivePodmanImage(t *testing.T) sandbox.Policy {
+func requireLiveContainedImage(t *testing.T) sandbox.Policy {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("live Podman macOS conformance test runs on darwin")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	p := sandbox.Policy{
-		Enabled:       true,
-		Containment:   sandbox.ContainmentFull,
-		Engine:        sandbox.EnginePodman,
-		AllowNetwork:  false,
-		Image:         "localhost/taimux-sandbox:latest",
-		WritablePaths: []string{"."},
-	}
+	p, required := sandbox.ConformancePolicyFromEnv()
 	adapter, _, err := sandbox.ResolveFullEngine(ctx, p, runtime.GOOS, sandbox.OSCommandRunner{}, sandbox.DefaultCapabilityMatrix)
 	if err != nil {
-		t.Skipf("skipping live contained test (Podman unavailable): %v", err)
+		if required {
+			t.Fatalf("required full-containment engine %q unavailable on %s: %v", p.Engine, runtime.GOOS, err)
+		}
+		t.Skipf("skipping live contained test (%s unavailable on %s): %v", p.Engine, runtime.GOOS, err)
 	}
+	p.Engine = adapter.Engine
 	if _, err := sandbox.ResolveAndProbeImage(ctx, adapter, p.EffectiveImage(), nil); err != nil {
+		if required {
+			t.Fatalf("required conformance image %q unavailable on %s/%s: %v", p.EffectiveImage(), adapter.Engine, runtime.GOOS, err)
+		}
 		t.Skipf("skipping live contained test (image unavailable): %v", err)
 	}
 	return p
 }
 
 func TestLiveContainedSessionOperationsAndExec(t *testing.T) {
-	policy := requireLivePodmanImage(t)
+	policy := requireLiveContainedImage(t)
 	workDir, err := os.MkdirTemp("/tmp", "tmx-live-*")
 	if err != nil {
 		t.Fatal(err)

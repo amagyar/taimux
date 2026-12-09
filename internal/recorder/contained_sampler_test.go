@@ -15,25 +15,22 @@ import (
 )
 
 func TestSamplerFollowsContainedEnvironmentAndExit(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("live Podman macOS conformance test runs on darwin")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	policy := sandbox.Policy{
-		Enabled:       true,
-		Containment:   sandbox.ContainmentFull,
-		Engine:        sandbox.EnginePodman,
-		AllowNetwork:  false,
-		Image:         "localhost/taimux-sandbox:latest",
-		WritablePaths: []string{"."},
-	}
+	policy, required := sandbox.ConformancePolicyFromEnv()
 	adapter, _, err := sandbox.ResolveFullEngine(ctx, policy, runtime.GOOS, sandbox.OSCommandRunner{}, sandbox.DefaultCapabilityMatrix)
 	if err != nil {
-		t.Skipf("Podman unavailable: %v", err)
+		if required {
+			t.Fatalf("required full-containment engine %q unavailable on %s: %v", policy.Engine, runtime.GOOS, err)
+		}
+		t.Skipf("%s unavailable on %s: %v", policy.Engine, runtime.GOOS, err)
 	}
+	policy.Engine = adapter.Engine
 	if _, err := sandbox.ResolveAndProbeImage(ctx, adapter, policy.EffectiveImage(), nil); err != nil {
+		if required {
+			t.Fatalf("required conformance image %q unavailable on %s/%s: %v", policy.EffectiveImage(), adapter.Engine, runtime.GOOS, err)
+		}
 		t.Skipf("image unavailable: %v", err)
 	}
 

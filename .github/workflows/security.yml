@@ -20,7 +20,21 @@ jobs:
         if: runner.os == 'Linux'
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            azure.archive.ubuntu.com:80
+            security.ubuntu.com:80
+            archive.ubuntu.com:80
+            proxy.golang.org:443
+            sum.golang.org:443
+            storage.googleapis.com:443
+            go.dev:443
+            dl.google.com:443
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
@@ -45,3 +59,61 @@ jobs:
         run: go test -race ./internal/app ./internal/tmux ./internal/mcp ./internal/recorder ./cmd/taimux
       - name: Vet
         run: go vet ./...
+
+  linux-containment:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            azure.archive.ubuntu.com:80
+            security.ubuntu.com:80
+            archive.ubuntu.com:80
+            proxy.golang.org:443
+            sum.golang.org:443
+            storage.googleapis.com:443
+            go.dev:443
+            dl.google.com:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            deb.debian.org:80
+            deb.debian.org:443
+            security.debian.org:80
+            security.debian.org:443
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "^1.26.0"
+          check-latest: true
+      - name: Install container conformance tools
+        run: |
+          sudo apt-get update
+          if [ "${{ matrix.engine }}" = "podman" ]; then
+            sudo apt-get install -y tmux python3 podman uidmap
+          else
+            sudo apt-get install -y tmux python3
+          fi
+      - name: Build sandbox container image
+        run: ${{ matrix.engine }} build -t localhost/taimux-sandbox:latest -f containers/Containerfile containers
+      - name: Run live full-containment conformance (${{ matrix.engine }})
+        env:
+          TAIMUX_CONFORMANCE_ENGINE: ${{ matrix.engine }}
+          TAIMUX_CONFORMANCE_IMAGE: localhost/taimux-sandbox:latest
+        run: |
+          go test -v -count=1 \
+            -run "TestLiveContainerLaunchAndPolicyEnforcement|TestLiveContained|TestSamplerFollowsContainedEnvironmentAndExit|TestLiveCLIFullContainmentConformance|TestLiveMCPFullContainmentConformance" \
+            ./internal/sandbox ./internal/tmux ./internal/recorder ./cmd/taimux ./internal/mcp

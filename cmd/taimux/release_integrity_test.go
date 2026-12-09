@@ -96,7 +96,8 @@ func TestReleaseWorkflowSupplyChainHardening(t *testing.T) {
 	var wf struct {
 		Permissions map[string]string `yaml:"permissions"`
 		Jobs        map[string]struct {
-			Steps []struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
 				Name string         `yaml:"name"`
 				Uses string         `yaml:"uses"`
 				With map[string]any `yaml:"with"`
@@ -106,19 +107,27 @@ func TestReleaseWorkflowSupplyChainHardening(t *testing.T) {
 	if err := yaml.Unmarshal(data, &wf); err != nil {
 		t.Fatalf("parse release.yml: %v", err)
 	}
-	if wf.Permissions["id-token"] != "write" {
-		t.Fatalf("expected permissions.id-token=write for keyless cosign/npm provenance, got %+v", wf.Permissions)
+	for scope, level := range wf.Permissions {
+		if level != "read" {
+			t.Fatalf("release.yml top-level permissions must be read-only (got %s=%s)", scope, level)
+		}
 	}
 	releaseJob, ok := wf.Jobs["release"]
 	if !ok {
 		t.Fatalf("expected release job in release.yml")
 	}
+	for _, wantScope := range []string{"contents", "id-token", "attestations"} {
+		if releaseJob.Permissions[wantScope] != "write" {
+			t.Fatalf("expected release job permissions.%s=write, got %+v", wantScope, releaseJob.Permissions)
+		}
+	}
 
 	var (
-		checkedOut     bool
-		cosignIdx      = -1
-		syftIdx        = -1
-		goreleaserIdx  = -1
+		checkedOut    bool
+		cosignIdx     = -1
+		syftIdx       = -1
+		goreleaserIdx = -1
+		attestIdx     = -1
 	)
 	for i, step := range releaseJob.Steps {
 		if step.Uses == "" {
@@ -140,16 +149,21 @@ func TestReleaseWorkflowSupplyChainHardening(t *testing.T) {
 			syftIdx = i
 		case strings.HasPrefix(step.Uses, "goreleaser/goreleaser-action@"):
 			goreleaserIdx = i
+		case strings.HasPrefix(step.Uses, "actions/attest-build-provenance@"):
+			attestIdx = i
 		}
 	}
 	if !checkedOut {
 		t.Fatalf("expected actions/checkout step in release.yml")
 	}
-	if cosignIdx < 0 || syftIdx < 0 || goreleaserIdx < 0 {
-		t.Fatalf("expected cosign (%d), syft (%d), and goreleaser (%d) steps", cosignIdx, syftIdx, goreleaserIdx)
+	if cosignIdx < 0 || syftIdx < 0 || goreleaserIdx < 0 || attestIdx < 0 {
+		t.Fatalf("expected cosign (%d), syft (%d), goreleaser (%d), and attest-build-provenance (%d) steps", cosignIdx, syftIdx, goreleaserIdx, attestIdx)
 	}
 	if cosignIdx > goreleaserIdx || syftIdx > goreleaserIdx {
 		t.Fatalf("cosign (%d) and syft (%d) must be installed before goreleaser (%d)", cosignIdx, syftIdx, goreleaserIdx)
+	}
+	if attestIdx < goreleaserIdx {
+		t.Fatalf("attest-build-provenance (%d) must run after goreleaser (%d)", attestIdx, goreleaserIdx)
 	}
 }
 
@@ -280,8 +294,8 @@ func TestAllWorkflowsSupplyChainHardening(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob workflows: %v", err)
 	}
-	if len(workflows) < 3 {
-		t.Fatalf("expected at least 3 workflows (security, release, scorecard), found %d: %v", len(workflows), workflows)
+	if len(workflows) < 4 {
+		t.Fatalf("expected at least 4 workflows (security, release, scorecard, codeql), found %d: %v", len(workflows), workflows)
 	}
 
 	for _, wfPath := range workflows {
@@ -317,6 +331,13 @@ func TestAllWorkflowsSupplyChainHardening(t *testing.T) {
 		if permStr, ok := wf.Permissions.(string); ok && permStr == "write-all" {
 			t.Fatalf("%s must not use permissions: write-all", wfName)
 		}
+		if permMap, ok := wf.Permissions.(map[string]any); ok {
+			for scope, level := range permMap {
+				if levelStr, _ := level.(string); levelStr == "write" {
+					t.Fatalf("%s must not declare top-level write permission (%s: write); scope write permissions to individual jobs", wfName, scope)
+				}
+			}
+		}
 
 		for jobName, job := range wf.Jobs {
 			if len(job.Steps) == 0 {
@@ -343,8 +364,12 @@ func TestAllWorkflowsSupplyChainHardening(t *testing.T) {
 				t.Fatalf("%s job %q must run step-security/harden-runner as first step, got %q", wfName, jobName, first.Uses)
 			}
 			policy, _ := first.With["egress-policy"].(string)
-			if policy != "audit" && policy != "block" {
-				t.Fatalf("%s job %q harden-runner must set egress-policy to audit or block, got %q", wfName, jobName, policy)
+			if policy != "block" {
+				t.Fatalf("%s job %q harden-runner must set egress-policy to block, got %q", wfName, jobName, policy)
+			}
+			allowed, _ := first.With["allowed-endpoints"].(string)
+			if strings.TrimSpace(allowed) == "" {
+				t.Fatalf("%s job %q harden-runner must declare non-empty allowed-endpoints", wfName, jobName)
 			}
 
 			hasNonLinux := slices.ContainsFunc(job.Strategy.Matrix.OS, func(s string) bool {
@@ -435,5 +460,46 @@ func TestScorecardAndDependabotConfig(t *testing.T) {
 		if !found[eco] {
 			t.Fatalf("expected dependabot.yml to configure %q updates at /", eco)
 		}
+	}
+}
+
+func TestCodeQLWorkflowConfig(t *testing.T) {
+	root := repoRootForReleaseTest(t)
+	data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "codeql.yml"))
+	if err != nil {
+		t.Fatalf("read codeql.yml: %v", err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Uses string         `yaml:"uses"`
+				With map[string]any `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("parse codeql.yml: %v", err)
+	}
+	job, ok := wf.Jobs["analyze"]
+	if !ok {
+		t.Fatalf("expected analyze job in codeql.yml")
+	}
+	if job.Permissions["security-events"] != "write" || job.Permissions["contents"] != "read" {
+		t.Fatalf("unexpected codeql analyze permissions: %+v", job.Permissions)
+	}
+	var hasInitGo, hasAnalyze bool
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Uses, "github/codeql-action/init@") {
+			if lang, _ := step.With["languages"].(string); strings.Contains(lang, "go") {
+				hasInitGo = true
+			}
+		}
+		if strings.HasPrefix(step.Uses, "github/codeql-action/analyze@") {
+			hasAnalyze = true
+		}
+	}
+	if !hasInitGo || !hasAnalyze {
+		t.Fatalf("codeql.yml missing required steps: init(go)=%v analyze=%v", hasInitGo, hasAnalyze)
 	}
 }

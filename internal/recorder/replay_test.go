@@ -367,6 +367,12 @@ func verifyReplayInHeadlessChrome(t *testing.T, htmlPath, want1, want2 string) {
 		"--headless=new",
 		"--disable-gpu",
 		"--no-sandbox",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--no-first-run",
+		"--disable-sync",
+		"--metrics-recording-only",
+		"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost",
 		"--dump-dom",
 		"file://"+htmlPath,
 	)

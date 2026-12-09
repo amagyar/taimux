@@ -231,7 +231,7 @@ func TestContainedWatcherFlockTracking(t *testing.T) {
 }
 
 func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
-	policy := requireLivePodmanImage(t)
+	policy := requireLiveContainedImage(t)
 	workDir, err := os.MkdirTemp("/tmp", "tmx-att-*")
 	if err != nil {
 		t.Fatal(err)
@@ -537,7 +537,7 @@ func (b *syncBuffer) Len() int {
 }
 
 func TestLiveContainedWatchEmergencyFailureThroughAttachProxy(t *testing.T) {
-	policy := requireLivePodmanImage(t)
+	policy := requireLiveContainedImage(t)
 	workDir, err := os.MkdirTemp("/tmp", "tmx-wfail-*")
 	if err != nil {
 		t.Fatal(err)

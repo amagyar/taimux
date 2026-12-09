@@ -13,7 +13,7 @@ import (
 )
 
 func TestLiveDaemonInclusiveTeardownAndMixedNamespaceKillAll(t *testing.T) {
-	policy := requireLivePodmanImage(t)
+	policy := requireLiveContainedImage(t)
 	workDirA, err := os.MkdirTemp("/tmp", "tmx-td-a-*")
 	if err != nil {
 		t.Fatal(err)
