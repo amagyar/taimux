@@ -61,6 +61,14 @@ taimux start app --keep --cmd "my-tui-app"
 taimux ls
 taimux ls --format json
 
+# Launch the unified live monitoring board across all local taimux namespaces (alias: `taimux monitor`)
+# Filter to a single namespace with `--socket <name>`, or tune refresh cadence with `--interval 500ms`.
+# Controls: j/k or mouse click to select, Enter/w or double-click for read-only watch (`attach -w`),
+# a for interactive attach, z to zoom preview, h/l/J/K or wheel to pan/scroll, e for events/recording drawer,
+# Ctrl+K for immutable-ID emergency kill with confirmation, ? for help, q to quit.
+taimux top
+taimux --socket project-b top --interval 500ms
+
 # Attach interactively as a human
 taimux attach dev
 

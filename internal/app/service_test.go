@@ -185,3 +185,66 @@ func TestBusyShellErrorIsCommandNeutral(t *testing.T) {
 		t.Fatalf("expected foreground process detail in message, got %q", appErr.Message)
 	}
 }
+
+func TestServiceKillByID(t *testing.T) {
+	ctx := context.Background()
+	namespace := fmt.Sprintf("taimux-killbyid-%d", time.Now().UnixNano())
+	c, err := tmux.NewClient("", namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := app.New(c)
+	t.Cleanup(func() { _ = service.KillAll(ctx) })
+
+	first, err := service.Start(ctx, tmux.StartOptions{
+		Name:    "worker",
+		Cols:    80,
+		Rows:    24,
+		WorkDir: t.TempDir(),
+		Command: []string{"/bin/sh"},
+	})
+	if err != nil {
+		t.Fatalf("Start first failed: %v", err)
+	}
+
+	// Wrong ID must fail with identity_mismatch and leave session running.
+	err = service.KillByID(ctx, "worker", "wrong-id")
+	var appErr *app.Error
+	if !errors.As(err, &appErr) || appErr.Code != "identity_mismatch" {
+		t.Fatalf("expected identity_mismatch for wrong ID, got %v", err)
+	}
+	if _, err := service.Session(ctx, "worker"); err != nil {
+		t.Fatalf("wrong ID killed active session: %v", err)
+	}
+
+	// Matching ID terminates the session cleanly.
+	if err := service.KillByID(ctx, "worker", first.ID); err != nil {
+		t.Fatalf("KillByID matching ID failed: %v", err)
+	}
+	if _, err := service.Session(ctx, "worker"); err == nil {
+		t.Fatalf("expected first session to be gone after KillByID")
+	}
+
+	// Recycled session with the same display name must not be killed by first.ID.
+	second, err := service.Start(ctx, tmux.StartOptions{
+		Name:    "worker",
+		Cols:    80,
+		Rows:    24,
+		WorkDir: t.TempDir(),
+		Command: []string{"/bin/sh"},
+	})
+	if err != nil {
+		t.Fatalf("Start second failed: %v", err)
+	}
+	if second.ID == first.ID {
+		t.Fatalf("expected recycled session to have a distinct immutable ID")
+	}
+	appErr = nil
+	err = service.KillByID(ctx, "worker", first.ID)
+	if !errors.As(err, &appErr) || appErr.Code != "identity_mismatch" {
+		t.Fatalf("expected identity_mismatch for stale ID on recycled session, got %v", err)
+	}
+	if _, err := service.Session(ctx, "worker"); err != nil {
+		t.Fatalf("stale ID killed recycled replacement session: %v", err)
+	}
+}

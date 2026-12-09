@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -216,6 +217,84 @@ func (c *Client) RegisteredSessionID(name string) string {
 		return rec.ID
 	}
 	return ""
+}
+
+// DiscoverNamespaces scans the owner-verified local taimux state root and returns
+// the sorted list of logical namespace names with valid registries.
+func DiscoverNamespaces() ([]string, error) {
+	return DiscoverNamespacesIn(filepath.Join("/tmp", fmt.Sprintf("taimux-state-%d", os.Getuid())))
+}
+
+// DiscoverNamespacesIn scans dir for owner-verified namespace registries and returns
+// the sorted list of discovered logical namespace names. If dir does not exist, it
+// returns nil without creating any directories.
+func DiscoverNamespacesIn(dir string) ([]string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm()&0077 != 0 || !ok || int(st.Uid) != os.Getuid() {
+		return nil, fmt.Errorf("unsafe taimux state directory %q: must be an owner-only directory", dir)
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(resolvedDir)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	var namespaces []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "snapshots" || name == "" {
+			continue
+		}
+		sub := filepath.Join(resolvedDir, name)
+		sfi, err := os.Lstat(sub)
+		if err != nil || !sfi.IsDir() || sfi.Mode()&os.ModeSymlink != 0 || sfi.Mode().Perm()&0077 != 0 {
+			continue
+		}
+		sst, ok := sfi.Sys().(*syscall.Stat_t)
+		if !ok || int(sst.Uid) != os.Getuid() {
+			continue
+		}
+		root, err := os.OpenRoot(sub)
+		if err != nil {
+			continue
+		}
+		data, err := root.ReadFile("registry.json")
+		_ = root.Close()
+		if err != nil {
+			continue
+		}
+		var r registry
+		if err := json.Unmarshal(data, &r); err != nil {
+			continue
+		}
+		if (r.Version != registryVersionNative && r.Version != registryVersionCurrent) || strings.TrimSpace(r.Namespace) == "" || len(r.Sessions) == 0 {
+			continue
+		}
+		sum := sha256.Sum256([]byte(r.Namespace))
+		if hex.EncodeToString(sum[:12]) != name {
+			continue
+		}
+		if _, dup := seen[r.Namespace]; !dup {
+			seen[r.Namespace] = struct{}{}
+			namespaces = append(namespaces, r.Namespace)
+		}
+	}
+	sort.Strings(namespaces)
+	return namespaces, nil
 }
 
 func validateSessionRecord(name string, rec sessionRecord, dir string) error {

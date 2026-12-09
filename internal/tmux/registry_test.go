@@ -401,3 +401,106 @@ func TestVersionedRegistryAndContainerOwnership(t *testing.T) {
 		t.Fatalf("expected matching container ownership to pass, got %v", err)
 	}
 }
+
+func TestDiscoverNamespaces(t *testing.T) {
+	base := t.TempDir()
+
+	// Non-existent root returns empty without creating anything.
+	missing := filepath.Join(base, "does-not-exist")
+	got, err := DiscoverNamespacesIn(missing)
+	if err != nil {
+		t.Fatalf("missing root returned error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected empty namespaces for missing root, got %v", got)
+	}
+	if _, statErr := os.Stat(missing); !os.IsNotExist(statErr) {
+		t.Fatalf("DiscoverNamespacesIn created missing directory")
+	}
+
+	// Unsafe (world-readable) root is rejected.
+	unsafeRoot := filepath.Join(base, "unsafe-root")
+	if err := os.Mkdir(unsafeRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscoverNamespacesIn(unsafeRoot); err == nil {
+		t.Fatal("expected error for world-readable state root")
+	}
+
+	// Symlinked root is rejected.
+	safeRoot := filepath.Join(base, "state")
+	if err := os.Mkdir(safeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linkRoot := filepath.Join(base, "state-link")
+	if err := os.Symlink(safeRoot, linkRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscoverNamespacesIn(linkRoot); err == nil {
+		t.Fatal("expected error for symlinked state root")
+	}
+
+	// Empty safe root returns empty.
+	got, err = DiscoverNamespacesIn(safeRoot)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("expected empty namespaces for empty root, got %v err=%v", got, err)
+	}
+
+	// Populate two active namespaces and one empty (terminated) namespace via Client.writeRegistry.
+	for _, ns := range []string{"project-b", "taimux"} {
+		c := &Client{Socket: ns, stateDirectory: safeRoot}
+		r, err := c.readRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Sessions["dev"] = sessionRecord{
+			ID:     "0123456789abcdef0123456789abcdef",
+			Name:   "dev",
+			TmuxID: "$0",
+			Server: processIdentity{PID: 1234, Start: "now"},
+		}
+		if err := c.writeRegistry(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emptyClient := &Client{Socket: "empty-ns", stateDirectory: safeRoot}
+	emptyReg, err := emptyClient.readRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := emptyClient.writeRegistry(emptyReg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add non-registry snapshots dir, unsafe subdir, symlinked subdir, and hash-mismatched subdir.
+	if err := os.Mkdir(filepath.Join(safeRoot, "snapshots"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	unsafeSub := filepath.Join(safeRoot, "000000000000000000000000")
+	if err := os.Mkdir(unsafeSub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(unsafeSub, "registry.json"), []byte(`{"version":2,"namespace":"evil","sessions":{}}`), 0600)
+
+	mismatched := filepath.Join(safeRoot, "111111111111111111111111")
+	if err := os.Mkdir(mismatched, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(mismatched, "registry.json"), []byte(`{"version":2,"namespace":"spoofed","sessions":{}}`), 0600)
+
+	symlinkTarget := filepath.Join(base, "outside")
+	if err := os.Mkdir(symlinkTarget, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(symlinkTarget, filepath.Join(safeRoot, "222222222222222222222222")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = DiscoverNamespacesIn(safeRoot)
+	if err != nil {
+		t.Fatalf("DiscoverNamespacesIn failed: %v", err)
+	}
+	if len(got) != 2 || got[0] != "project-b" || got[1] != "taimux" {
+		t.Fatalf("expected [project-b taimux], got %v", got)
+	}
+}

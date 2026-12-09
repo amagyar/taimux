@@ -212,6 +212,31 @@ func (s *Service) EmergencyKill(ctx context.Context, name, id string, server ...
 	}
 	return err
 }
+
+// KillByID terminates a session only if its immutable identity matches id.
+func (s *Service) KillByID(ctx context.Context, name, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return invalid("id", "session identity cannot be empty")
+	}
+	if registered := s.Client.RegisteredSessionID(name); registered != "" && registered != id {
+		return &Error{
+			Code:    "identity_mismatch",
+			Message: fmt.Sprintf("session %q identity changed (expected %s, found %s); refusing to terminate replacement session", name, id, registered),
+		}
+	}
+	s.terminating(id)
+	if err := s.Client.KillByID(ctx, name, id); err != nil {
+		if strings.Contains(err.Error(), "identity mismatch") {
+			return &Error{Code: "identity_mismatch", Message: err.Error(), Cause: err}
+		}
+		return applicationError(err)
+	}
+	stopSessionSampler(ctx, s.Client.Socket, id)
+	if dir, err := runtimeDir(s.Client.Socket, id); err == nil {
+		_ = publishEvent(dir, id, "kill", "")
+	}
+	return nil
+}
 func (s *Service) KillAll(ctx context.Context) error {
 	sessions, err := s.List(ctx)
 	if err != nil {

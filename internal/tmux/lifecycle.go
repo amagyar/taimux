@@ -526,6 +526,48 @@ func (c *Client) EmergencyKill(ctx context.Context, name, id string, expectedSer
 	return c.Kill(ctx, name)
 }
 
+// KillByID terminates a session only when its immutable identity matches id.
+// A recycled session reusing the same display name is never terminated.
+func (c *Client) KillByID(ctx context.Context, name, id string) error {
+	name = strings.TrimSpace(name)
+	id = strings.TrimSpace(id)
+	if name == "" {
+		return fmt.Errorf("session name cannot be empty")
+	}
+	if id == "" {
+		return fmt.Errorf("session identity cannot be empty")
+	}
+	r, err := c.readRegistry()
+	if err != nil {
+		return err
+	}
+	if rec, ok := r.Sessions[name]; ok {
+		if rec.ID != id {
+			return fmt.Errorf("session identity mismatch for %q: expected %s, found %s", name, id, rec.ID)
+		}
+		return c.EmergencyKill(ctx, name, id)
+	}
+	if strings.HasPrefix(id, "legacy:") {
+		return c.EmergencyKill(ctx, name, id)
+	}
+	// Legacy (unregistered) tmux session: verify raw tmux session ID matches id.
+	raw := *c
+	raw.bound = true
+	list, err := raw.listRaw(ctx)
+	if err != nil {
+		return err
+	}
+	for _, info := range list {
+		if info.Name == name {
+			if info.ID != id {
+				return fmt.Errorf("session identity mismatch for %q: expected %s, found %s", name, id, info.ID)
+			}
+			return raw.Kill(ctx, name)
+		}
+	}
+	return fmt.Errorf("session %q does not exist", name)
+}
+
 func (c *Client) KillAll(ctx context.Context) error {
 	r, err := c.readRegistry()
 	if err != nil {

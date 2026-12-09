@@ -83,3 +83,16 @@ func (s *Service) Events(ctx context.Context, name string) ([]Event, error) {
 	defer unlock()
 	return readEventsUnlocked(dir)
 }
+
+// SessionEvents returns controller lifecycle events for (namespace, sessionID)
+// without requiring a tmux lookup or creating runtime directories.
+func SessionEvents(namespace, sessionID string) ([]Event, error) {
+	dir, err := existingRuntimeDir(namespace, sessionID)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return readEventsUnlocked(dir)
+}

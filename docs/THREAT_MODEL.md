@@ -38,6 +38,7 @@ The MCP server treats host configuration as an upper bound (policy ceiling) that
 - `taimux doctor` (text and `--format json`) reports loaded global/project config paths, project trust status, effective sandbox policy, and effective MCP policy ceiling.
 - `taimux start` reports the session's `protection` and `mode` (`native` / `full`).
 - Watch mode (`taimux attach -w`) displays a protection badge (`SANDBOXED`, `UNRESTRICTED`, or `LEGACY`) in the status HUD on both native and full-containment paths.
+- The unified session monitor (`taimux top` / `taimux monitor`) is strictly host-owned and read-only by default: it discovers only owner-verified (`0700`, non-symlink) local namespace registries, sanitizes live previews through a parsed 2D cell grid (blocking untrusted OSC 52/8, window-title, and raw cursor escapes), never executes helpers inside confined sessions, binds `Ctrl+K` emergency termination to each session's immutable session identity, and does **not** satisfy `--require-watcher` while passively polling (execution remains gated until the operator explicitly enters `attach -w`).
 
 ## Explicit Non-Goals
 

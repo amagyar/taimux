@@ -157,6 +157,46 @@ func loadJob(dir, id string) (*jobRecord, error) {
 	}
 	return &job, nil
 }
+
+// SessionJobs returns a read-only snapshot of durable jobs recorded for
+// (namespace, sessionID) without creating runtime directories or blocking
+// controller operations.
+func SessionJobs(namespace, sessionID string) ([]Job, error) {
+	dir, err := existingRuntimeDir(namespace, sessionID)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	jobsDir := filepath.Join(dir, "jobs")
+	entries, err := os.ReadDir(jobsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var jobs []Job
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(jobsDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var rec jobRecord
+		if err := json.Unmarshal(data, &rec); err != nil {
+			continue
+		}
+		if rec.SessionID != sessionID || rec.ID == "" {
+			continue
+		}
+		jobs = append(jobs, rec.Job)
+	}
+	return jobs, nil
+}
 func (s *Service) Submit(ctx context.Context, opts SubmitOptions) (*Job, error) {
 	if strings.TrimSpace(opts.Command) == "" {
 		return nil, invalid("command", "cannot be empty")

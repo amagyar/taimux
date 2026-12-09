@@ -64,6 +64,7 @@ func newRootCmd() *cobra.Command {
 	cmd.AddCommand(
 		newStartCmd(&opts),
 		newLsCmd(&opts),
+		newTopCmd(&opts),
 		newKillCmd(&opts),
 		newAttachCmd(&opts),
 		newDoctorCmd(&opts),
