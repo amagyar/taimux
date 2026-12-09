@@ -215,6 +215,16 @@ func buildContainerLaunchArgsForOS(cfg ContainerLaunchConfig, goos string) ([]st
 		return nil, nil, "", err
 	}
 
+	runtimeTmpfs := ContainerRuntimeDir + ":rw,nosuid,nodev,mode=0700,size=64m"
+	var userArgs []string
+	if goos == "linux" && cfg.Policy.EffectiveEngine() == EngineDocker {
+		uid, gid := os.Getuid(), os.Getgid()
+		if uid > 0 {
+			userArgs = []string{"--user", fmt.Sprintf("%d:%d", uid, gid)}
+			runtimeTmpfs = fmt.Sprintf("%s:rw,nosuid,nodev,mode=0700,uid=%d,gid=%d,size=64m", ContainerRuntimeDir, uid, gid)
+		}
+	}
+
 	args := []string{
 		"run", "-d",
 		"--init",
@@ -223,7 +233,7 @@ func buildContainerLaunchArgsForOS(cfg ContainerLaunchConfig, goos string) ([]st
 		"--security-opt", "no-new-privileges",
 		"--pids-limit", "256",
 		"--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
-		"--tmpfs", ContainerRuntimeDir + ":rw,nosuid,nodev,mode=0700,size=64m",
+		"--tmpfs", runtimeTmpfs,
 		"--workdir", ContainerWorkspaceDir,
 		"--label", "taimux.managed=true",
 		"--label", "taimux.namespace=" + cfg.Namespace,
@@ -232,6 +242,7 @@ func buildContainerLaunchArgsForOS(cfg ContainerLaunchConfig, goos string) ([]st
 		"--label", "taimux.ownership=" + cfg.OwnershipLabel,
 		"--label", fmt.Sprintf("taimux.policy_version=%d", cfg.PolicyVersion),
 	}
+	args = append(args, userArgs...)
 	if !cfg.Policy.AllowNetwork {
 		args = append(args, "--network", "none")
 	}
@@ -312,6 +323,9 @@ func discoverHostSocketMasks(mounts []ContainerMount) []ContainerMount {
 // and verifies runtime ownership and socket readiness before returning the immutable container ID.
 // If readiness fails, the provisional container is cleaned up by its immutable container ID.
 func LaunchProvisionalContainer(ctx context.Context, adapter *EngineAdapter, cfg ContainerLaunchConfig) (string, string, error) {
+	if adapter != nil && adapter.Engine != "" && (cfg.Policy.Engine == "" || cfg.Policy.Engine == EngineAuto) {
+		cfg.Policy.Engine = adapter.Engine
+	}
 	args, _, hostWorkDir, err := BuildContainerLaunchArgs(cfg)
 	if err != nil {
 		return "", "", err

@@ -587,7 +587,7 @@ func TestLiveContainedWatchEmergencyFailureThroughAttachProxy(t *testing.T) {
 	cid := bound.record.Runtime.ContainerID
 
 	runner := &switchableRunner{}
-	bound.containerAdapter = sandbox.NewEngineAdapter("podman", "", runner)
+	bound.containerAdapter = sandbox.NewEngineAdapter(policy.Engine, "", runner)
 
 	inR, inW, _ := os.Pipe()
 	defer inR.Close()
