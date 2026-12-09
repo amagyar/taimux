@@ -52,7 +52,13 @@ jobs:
           fi
       - name: Install native tools on macOS
         if: runner.os == 'macOS'
-        run: brew install tmux
+        run: |
+          if ! command -v tmux >/dev/null 2>&1; then
+            for i in 1 2 3; do
+              brew install tmux && break
+              sleep 5
+            done
+          fi
       - name: Test native behavior and security boundary
         run: go test ./...
       - name: Check concurrency

@@ -139,8 +139,8 @@ func TestLinuxHostSocketMaskingInLaunchArgs(t *testing.T) {
 	}
 	linuxJoined := strings.Join(linuxArgs, " ")
 	for _, want := range []string{
-		"type=bind,src=/dev/null,dst=/workspace/host-control.sock,ro",
-		"type=bind,src=/dev/null,dst=/workspace/sub/nested.sock,ro",
+		"type=bind,src=/dev/null,dst=/workspace/host-control.sock,readonly",
+		"type=bind,src=/dev/null,dst=/workspace/sub/nested.sock,readonly",
 	} {
 		if !strings.Contains(linuxJoined, want) {
 			t.Fatalf("expected Linux launch args to contain socket mask %q, got: %s", want, linuxJoined)

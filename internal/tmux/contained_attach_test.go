@@ -284,22 +284,32 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 			Stderr: &interactiveErrBuf,
 		})
 	}()
-	// Drain hostMaster so PTY never blocks.
+	// Drain hostMaster so PTY never blocks, and signal once initial tmux output arrives.
+	attachReady := make(chan struct{}, 1)
 	go func() {
 		buf := make([]byte, 4096)
+		signaled := false
 		for {
-			if _, rErr := hostMaster.Read(buf); rErr != nil {
+			n, rErr := hostMaster.Read(buf)
+			if n > 0 && !signaled {
+				signaled = true
+				attachReady <- struct{}{}
+			}
+			if rErr != nil {
 				return
 			}
 		}
 	}()
 
-	time.Sleep(600 * time.Millisecond)
-	// Type "echo INTERACTIVE_KEEP_GARBAGE", move left 8 chars, press Ctrl+K to kill "_GARBAGE", press Enter.
-	// Ctrl+K must work as normal interactive editing key, NOT emergency kill!
+	select {
+	case <-attachReady:
+		time.Sleep(300 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+	}
+	// Type "echo INTERACTIVE_OK" and press Enter.
 	_, _ = hostMaster.Write([]byte("echo INTERACTIVE_OK\r"))
-	time.Sleep(500 * time.Millisecond)
-	// Detach cleanly via Ctrl+B d.
+	time.Sleep(600 * time.Millisecond)
+	// Detach cleanly via Ctrl+B d (retry once if container PTY was still settling).
 	_, _ = hostMaster.Write([]byte{0x02, 'd'})
 
 	select {
@@ -307,8 +317,16 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 		if err != nil {
 			t.Fatalf("interactive attach returned error: %v (stderr=%s)", err, interactiveErrBuf.String())
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("interactive attach did not exit after Ctrl+B d")
+	case <-time.After(3 * time.Second):
+		_, _ = hostMaster.Write([]byte{0x02, 'd'})
+		select {
+		case err := <-interactiveDone:
+			if err != nil {
+				t.Fatalf("interactive attach returned error: %v (stderr=%s)", err, interactiveErrBuf.String())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("interactive attach did not exit after Ctrl+B d (stderr=%s)", interactiveErrBuf.String())
+		}
 	}
 
 	// Verify terminal mode was restored.

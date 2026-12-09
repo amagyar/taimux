@@ -236,15 +236,15 @@ func buildContainerLaunchArgsForOS(cfg ContainerLaunchConfig, goos string) ([]st
 		args = append(args, "--network", "none")
 	}
 	for _, m := range mounts {
-		mode := "rw"
+		spec := fmt.Sprintf("type=bind,src=%s,dst=%s", m.HostPath, m.GuestPath)
 		if m.ReadOnly {
-			mode = "ro"
+			spec += ",readonly"
 		}
-		args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s,%s", m.HostPath, m.GuestPath, mode))
+		args = append(args, "--mount", spec)
 	}
 	if goos == "linux" {
 		for _, mask := range discoverHostSocketMasks(mounts) {
-			args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s,ro", mask.HostPath, mask.GuestPath))
+			args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s,readonly", mask.HostPath, mask.GuestPath))
 		}
 	}
 	args = append(args,
