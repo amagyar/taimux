@@ -12,6 +12,7 @@ jobs:
   release:
     name: Build, Release & Publish (GitHub, Homebrew, npm)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       id-token: write
@@ -49,8 +50,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install tmux for integration tests
-        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Install tmux and bubblewrap for integration tests
+        run: |
+          sudo apt-get update && sudo apt-get install -y tmux bubblewrap python3
+          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Set up Go
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -62,8 +67,10 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Run Go test suite
-        run: go test -v ./...
+      - name: Run Go vet and test suite
+        run: |
+          go vet ./...
+          go test -v ./...
 
       - name: Install cosign for keyless release signing
         uses: sigstore/cosign-installer@fb28c2b6339dcd94da6e4cbcbc5e888961f6f8c3 # v3.9.0

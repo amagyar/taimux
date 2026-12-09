@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -443,19 +444,39 @@ func startWatchTestClient(t *testing.T, c *Client, name string, watch bool) io.W
 	return nil
 }
 
+var (
+	watchHelperOnce sync.Once
+	watchHelperPath string
+	watchHelperErr  error
+)
+
 func buildWatchHelper(t *testing.T, c *Client) {
 	t.Helper()
 	if c.helperBinary != "" {
 		return
 	}
-	c.helperBinary = os.Getenv("TAIMUX_TEST_BINARY")
-	if c.helperBinary == "" {
-		c.helperBinary = filepath.Join(t.TempDir(), "taimux")
-		build := exec.Command("go", "build", "-o", c.helperBinary, "../../cmd/taimux")
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build watch helper: %v (%s)", err, out)
-		}
+	if envBin := os.Getenv("TAIMUX_TEST_BINARY"); envBin != "" {
+		c.helperBinary = envBin
+		return
 	}
+	watchHelperOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "taimux-watch-helper-*")
+		if err != nil {
+			watchHelperErr = err
+			return
+		}
+		bin := filepath.Join(dir, "taimux")
+		build := exec.Command("go", "build", "-o", bin, "../../cmd/taimux")
+		if out, err := build.CombinedOutput(); err != nil {
+			watchHelperErr = fmt.Errorf("build watch helper: %v (%s)", err, out)
+			return
+		}
+		watchHelperPath = bin
+	})
+	if watchHelperErr != nil {
+		t.Fatal(watchHelperErr)
+	}
+	c.helperBinary = watchHelperPath
 }
 
 func TestProtectedWatchFromLaunchingTerminal(t *testing.T) {
@@ -572,7 +593,7 @@ func TestEmergencyKillFromLiveWatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	background, err := c.Exec(ctx, ExecOptions{Session: "target", Command: `sh -c 'trap "" HUP TERM; sleep 300' & echo $!`, Timeout: time.Second})
+	background, err := c.Exec(ctx, ExecOptions{Session: "target", Command: `sh -c 'trap "" HUP TERM; sleep 300' & echo $!`, Timeout: 3 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,14 +657,13 @@ func TestInteractiveCtrlKWithWatcher(t *testing.T) {
 	}
 	startWatchTestClient(t, c, "input", true)
 	in := startWatchTestClient(t, c, "input", false)
-	if _, err := c.Send(ctx, SendOptions{Session: "input", Keys: []string{"stty -icanon -echo; cat -v"}, Enter: true}); err != nil {
+	if _, err := c.Send(ctx, SendOptions{Session: "input", Keys: []string{"stty -icanon -echo; printf READY_CTRLK; cat -v"}, Enter: true, WaitFor: "READY_CTRLK", Timeout: 3 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
 	if _, err := in.Write([]byte{11}); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := c.Capture(ctx, CaptureOptions{Session: "input", WaitFor: `\^K`, Timeout: time.Second})
+	snap, err := c.Capture(ctx, CaptureOptions{Session: "input", WaitFor: `\^K`, Timeout: 3 * time.Second})
 	if err != nil {
 		t.Fatalf("Ctrl+K did not reach interactive pane: %v (%+v)", err, snap)
 	}

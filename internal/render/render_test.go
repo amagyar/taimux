@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/json"
 	"image"
 	"testing"
 )
@@ -122,5 +123,20 @@ func TestFourStageFontPipelineAndGlyphCache(t *testing.T) {
 	}
 	if cached, _ := headlessPipeline.ResolveStyledGlyph('I', false, true); cached != maskItal {
 		t.Fatal("expected repeated italic lookup to return its cached mask")
+	}
+}
+
+func TestDiscoverLocalNerdFontsReturnsNonNilSlice(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fonts := DiscoverLocalNerdFonts()
+	if fonts == nil {
+		t.Fatalf("expected non-nil slice from DiscoverLocalNerdFonts()")
+	}
+	data, err := json.Marshal(fonts)
+	if err != nil {
+		t.Fatalf("marshal fonts: %v", err)
+	}
+	if string(data) == "null" {
+		t.Fatalf("expected JSON array rather than null for discovered fonts")
 	}
 }

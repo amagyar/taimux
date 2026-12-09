@@ -48,7 +48,7 @@ func newRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "taimux",
 		Short:         "Agent-ergonomic terminal multiplexer powered by tmux",
-		Long:          "taimux wraps an isolated tmux server with synchronous execution, TUI settle detection, fast native PNG screenshots, watch mode, and sandboxing.",
+		Long:          "taimux wraps an isolated tmux server with synchronous execution, durable command jobs, TUI key/mouse interaction and settle detection, fast native PNG screenshots, flight recording/replay, live session monitoring (top), watch mode, project trust, sandboxing, and a stdio MCP server.",
 		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -120,18 +120,22 @@ func newTrustCmd() *cobra.Command {
 		Short: "Manage trusted project directories allowed to load local .taimux.yaml overrides",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			if list {
 				if revoke || len(args) > 0 {
-					return &app.Error{Code: "invalid_argument", Message: "trust: --list cannot be combined with --revoke or a directory argument"}
+					err := &app.Error{Code: "invalid_argument", Message: "trust: --list cannot be combined with --revoke or a directory argument"}
+					outputApplicationError(cmd, format, err)
+					return err
 				}
 				dirs, err := config.ListTrustedDirs()
 				if err != nil {
+					outputApplicationError(cmd, format, err)
 					return err
 				}
 				if strings.EqualFold(format, "json") {
-					enc := json.NewEncoder(cmd.OutOrStdout())
-					enc.SetIndent("", "  ")
-					return enc.Encode(dirs)
+					return encodeCLIJSON(cmd.OutOrStdout(), dirs, true)
 				}
 				if len(dirs) == 0 {
 					_, err := fmt.Fprintln(cmd.OutOrStdout(), "No trusted directories.")
@@ -152,14 +156,15 @@ func newTrustCmd() *cobra.Command {
 			if revoke {
 				canon, removed, err := config.RevokeTrustDir(target)
 				if err != nil {
+					outputApplicationError(cmd, format, err)
 					return err
 				}
 				if strings.EqualFold(format, "json") {
-					return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+					return encodeCLIJSON(cmd.OutOrStdout(), map[string]any{
 						"dir":     canon,
 						"trusted": false,
 						"removed": removed,
-					})
+					}, false)
 				}
 				if removed {
 					_, err = fmt.Fprintf(cmd.OutOrStdout(), "Revoked trust for %s\n", canon)
@@ -171,13 +176,14 @@ func newTrustCmd() *cobra.Command {
 
 			canon, err := config.TrustDir(target)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			if strings.EqualFold(format, "json") {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+				return encodeCLIJSON(cmd.OutOrStdout(), map[string]any{
 					"dir":     canon,
 					"trusted": true,
-				})
+				}, false)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Trusted directory %s\n", canon)
 			return err
@@ -213,7 +219,15 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Start an isolated taimux session with manual viewport geometry",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			name := args[0]
+			if cmdStr != "" && len(args) > 1 {
+				err := &app.Error{Code: "invalid_argument", Message: "start: cannot combine --cmd with positional command arguments"}
+				outputApplicationError(cmd, format, err)
+				return err
+			}
 			var overrides config.Overrides
 			if cmd.Flags().Changed("cols") {
 				overrides.Cols = &cols
@@ -245,6 +259,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 
 			cfg, wd, err := loadConfig(rootOpts, overrides)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			if workDir == "" {
@@ -260,6 +275,7 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
@@ -275,13 +291,12 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 				SandboxPolicy:  policy,
 			})
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
 			if strings.EqualFold(format, "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(info)
+				return encodeCLIJSON(cmd.OutOrStdout(), info, true)
 			}
 			mode := info.ExecutionMode
 			if mode == "" {
@@ -296,19 +311,19 @@ func newStartCmd(rootOpts *rootOptions) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().IntVar(&cols, "cols", 120, "Terminal width in columns")
-	cmd.Flags().IntVar(&rows, "rows", 36, "Terminal height in rows")
+	cmd.Flags().IntVar(&cols, "cols", 120, "Terminal width in columns (1..1000)")
+	cmd.Flags().IntVar(&rows, "rows", 36, "Terminal height in rows (1..500)")
 	cmd.Flags().StringVar(&cmdStr, "cmd", "", "Shell command to run inside the session")
 	cmd.Flags().StringVarP(&workDir, "workdir", "C", "", "Working directory for the session")
 	cmd.Flags().BoolVar(&sandboxEnable, "sandbox", false, "Enable process sandboxing for the session")
 	cmd.Flags().StringVar(&sandboxContainment, "containment", "", "Session containment mode (native, full); native is default, full requires --sandbox")
 	cmd.Flags().StringVar(&sandboxEngine, "sandbox-engine", "", "Container engine for full containment (auto, podman, docker)")
 	cmd.Flags().StringVar(&sandboxImage, "sandbox-image", "", "Linux OCI image for full containment")
-	cmd.Flags().StringVar(&sandboxDriver, "sandbox-driver", "", "Native sandbox driver (auto, seatbelt, bwrap, docker, custom, none)")
+	cmd.Flags().StringVar(&sandboxDriver, "sandbox-driver", "", "Native sandbox driver (auto, seatbelt, bwrap; docker/custom/none fail closed when --sandbox is enabled)")
 	cmd.Flags().BoolVar(&recordEnable, "record", false, "Enable opt-in flight recording (events.jsonl + differential PNG frames)")
 	cmd.Flags().StringVar(&recordDir, "record-dir", "", "Override recording output directory")
 	cmd.Flags().BoolVar(&keep, "keep", false, "Keep pane open after process exits (remain-on-exit) so final screen and exit code remain inspectable")
-	cmd.Flags().BoolVar(&requireWatcher, "require-watcher", false, "Require an active read-only human watcher before allowing exec, send, or job submission")
+	cmd.Flags().BoolVar(&requireWatcher, "require-watcher", false, "Require an active read-only human watcher before allowing exec, send, mouse, or job submission")
 	cmd.Flags().StringVar(&format, "format", "text", "Output format (text, json)")
 	return cmd
 }
@@ -321,23 +336,27 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "List active taimux sessions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			sessions, err := app.New(client, cfg.Runtime.MaxOutputBytes).List(cmd.Context())
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
 			if strings.EqualFold(format, "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(sessions)
+				return encodeCLIJSON(cmd.OutOrStdout(), sessions, true)
 			}
 
 			if len(sessions) == 0 {
@@ -387,6 +406,9 @@ func newResizeCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Resize a session's locked manual viewport dimensions",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 			if !cmd.Flags().Changed("cols") || !cmd.Flags().Changed("rows") {
 				err := &app.Error{Code: "invalid_argument", Message: "viewport: both --cols and --rows are required"}
@@ -395,10 +417,12 @@ func newResizeCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			info, err := app.NewWithConfig(client, cfg).Resize(cmd.Context(), session, cols, rows)
@@ -407,9 +431,7 @@ func newResizeCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.EqualFold(format, "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(info)
+				return encodeCLIJSON(cmd.OutOrStdout(), info, true)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Resized session %q to %dx%d\n", info.Name, info.Cols, info.Rows)
 			return err
@@ -504,15 +526,20 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Execute a shell command synchronously in a session and return isolated output and exit code",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 			command := args[1]
 
 			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
@@ -527,15 +554,10 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			if strings.EqualFold(format, "json") && res == nil && execErr != nil {
-				var appErr *app.Error
-				if errors.As(execErr, &appErr) {
-					_ = json.NewEncoder(cmd.OutOrStdout()).Encode(appErr)
-				}
+				outputApplicationError(cmd, format, execErr)
 			}
 			if strings.EqualFold(format, "json") && res != nil {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				_ = enc.Encode(res)
+				_ = encodeCLIJSON(cmd.OutOrStdout(), res, true)
 				if execErr != nil {
 					return execErr
 				}
@@ -547,6 +569,9 @@ func newExecCmd(rootOpts *rootOptions) *cobra.Command {
 
 			if res != nil && res.Output != "" {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), res.Output)
+			}
+			if res != nil && res.HasMore && !strings.EqualFold(format, "json") {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[taimux: output truncated; run 'taimux job output %s --offset %d' to read remaining output]\n", res.JobID, res.NextOffset)
 			}
 			if execErr != nil {
 				return execErr
@@ -586,7 +611,7 @@ func newSendCmd(rootOpts *rootOptions) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "send <name> <keys...>",
+		Use:   "send <name> [<keys...> | --text <str>]",
 		Short: "Send keystrokes to a TUI/REPL session and optionally wait for settle or regex match",
 		Long: `Send keystrokes to a TUI/REPL session and optionally wait for settle or regex match.
 
@@ -597,19 +622,22 @@ In positional key-list mode, common tmux named keys include:
   C-c, C-d, C-p, C-n, C-l (Control chords), M-x (Alt/Meta chords)`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 			keys := args[1:]
 			var literal *string
 			if cmd.Flags().Changed("text") {
 				if len(keys) > 0 {
-					err := &app.Error{Code: "invalid_argument", Message: "text: supply exactly one of text or keys"}
+					err := &app.Error{Code: "invalid_argument", Message: "text: supply exactly one of --text or <keys...>"}
 					outputApplicationError(cmd, format, err)
 					return err
 				}
 				literal = &text
 				keys = nil
 			} else if len(keys) == 0 {
-				err := &app.Error{Code: "invalid_argument", Message: "text: supply exactly one of text or keys"}
+				err := &app.Error{Code: "invalid_argument", Message: "text: supply exactly one of --text or <keys...>"}
 				outputApplicationError(cmd, format, err)
 				return err
 			}
@@ -620,10 +648,12 @@ In positional key-list mode, common tmux named keys include:
 			}
 			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
@@ -668,13 +698,13 @@ In positional key-list mode, common tmux named keys include:
 
 	cmd.Flags().StringVar(&text, "text", "", "Send literal text, mutually exclusive with named keys")
 	cmd.Flags().StringVar(&jobID, "job-id", "", "Explicitly associate input with the owning running job")
-	cmd.Flags().BoolVar(&enter, "enter", false, "Append Enter keystroke after sending keys")
+	cmd.Flags().BoolVar(&enter, "enter", false, "Append Enter keystroke after sending keys or --text")
 	cmd.Flags().DurationVar(&enterDelay, "enter-delay", 0, "Pause between sending payload and trailing Enter key (e.g. 300ms)")
 	cmd.Flags().DurationVar(&settle, "settle", 0, "Wait until the screen remains unchanged for this duration (e.g. 250ms)")
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-send state")
 	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle, --wait-for, --wait-for-new, or --wait-for-gone")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
 	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
@@ -722,6 +752,9 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				err                  error
 			)
 			hasMatch := cmd.Flags().Changed("match") && matchExpr != ""
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			if hasMatch {
 				if len(args) != 1 {
 					err := &app.Error{Code: "invalid_argument", Message: "match: cannot combine --match with positional <col> <row> coordinates"}
@@ -761,15 +794,21 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 				}
 				col, err = strconv.Atoi(args[1])
 				if err != nil {
-					return fmt.Errorf("invalid column coordinate %q: %w", args[1], err)
+					err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("col: invalid column coordinate %q", args[1])}
+					outputApplicationError(cmd, format, err)
+					return err
 				}
 				row, err = strconv.Atoi(args[2])
 				if err != nil {
-					return fmt.Errorf("invalid row coordinate %q: %w", args[2], err)
+					err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("row: invalid row coordinate %q", args[2])}
+					outputApplicationError(cmd, format, err)
+					return err
 				}
 			}
 			if double && dragTo != "" {
-				return fmt.Errorf("--double and --drag-to cannot be used together")
+				err := &app.Error{Code: "invalid_argument", Message: "click: --double and --drag-to cannot be used together"}
+				outputApplicationError(cmd, format, err)
+				return err
 			}
 
 			action := tmux.MouseActionClick
@@ -779,15 +818,21 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 			} else if dragTo != "" {
 				parts := strings.Split(dragTo, ",")
 				if len(parts) != 2 {
-					return fmt.Errorf("invalid --drag-to coordinate %q (expected <col>,<row>)", dragTo)
+					err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("drag-to: invalid coordinate %q (expected <col>,<row>)", dragTo)}
+					outputApplicationError(cmd, format, err)
+					return err
 				}
 				toCol, err = strconv.Atoi(strings.TrimSpace(parts[0]))
 				if err != nil {
-					return fmt.Errorf("invalid --drag-to column %q: %w", parts[0], err)
+					err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("drag-to: invalid column %q", parts[0])}
+					outputApplicationError(cmd, format, err)
+					return err
 				}
 				toRow, err = strconv.Atoi(strings.TrimSpace(parts[1]))
 				if err != nil {
-					return fmt.Errorf("invalid --drag-to row %q: %w", parts[1], err)
+					err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("drag-to: invalid row %q", parts[1])}
+					outputApplicationError(cmd, format, err)
+					return err
 				}
 				action = tmux.MouseActionDrag
 			}
@@ -798,10 +843,12 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
@@ -861,7 +908,7 @@ func newClickCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-click state")
 	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle, --wait-for, --wait-for-new, or --wait-for-gone")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
 	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
@@ -897,14 +944,21 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Scroll the mouse wheel up or down at 0-based (col, row) ruler coordinates",
 		Args:  cobra.ExactArgs(4),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 			col, err := strconv.Atoi(args[1])
 			if err != nil {
-				return fmt.Errorf("invalid column coordinate %q: %w", args[1], err)
+				err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("col: invalid column coordinate %q", args[1])}
+				outputApplicationError(cmd, format, err)
+				return err
 			}
 			row, err := strconv.Atoi(args[2])
 			if err != nil {
-				return fmt.Errorf("invalid row coordinate %q: %w", args[2], err)
+				err := &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("row: invalid row coordinate %q", args[2])}
+				outputApplicationError(cmd, format, err)
+				return err
 			}
 			dir := tmux.ScrollDirection(strings.ToLower(strings.TrimSpace(args[3])))
 
@@ -914,10 +968,12 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
@@ -967,7 +1023,7 @@ func newScrollCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears beyond pre-scroll state")
 	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle, --wait-for, --wait-for-new, or --wait-for-gone")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
 	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
@@ -1002,6 +1058,9 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Pause or wait for terminal settle / regex conditions on a session",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 
 			var overrides config.Overrides
@@ -1010,10 +1069,12 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
@@ -1057,7 +1118,7 @@ func newWaitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
 	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle, --wait-for, --wait-for-new, or --wait-for-gone")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans")
 	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
@@ -1093,6 +1154,9 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Capture visible viewport text, cursor coordinates, metadata, and optional PNG screenshot",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 
 			var overrides config.Overrides
@@ -1101,10 +1165,12 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			cfg, _, err := loadConfig(rootOpts, overrides)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
@@ -1158,7 +1224,7 @@ func newCaptureCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&waitFor, "wait-for", "", "Wait until viewport text matches this regular expression")
 	cmd.Flags().StringVar(&waitForNew, "wait-for-new", "", "Wait until a new match of this regular expression appears")
 	cmd.Flags().StringVar(&waitForGone, "wait-for-gone", "", "Wait until viewport text no longer matches this regular expression")
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle or --wait-for")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "Maximum time to wait for --settle, --wait-for, --wait-for-new, or --wait-for-gone")
 	cmd.Flags().IntVar(&scrollback, "scrollback", 0, "Include N lines of scrollback history above the visible viewport (0..50000)")
 	cmd.Flags().BoolVar(&styles, "styles", false, "Include non-default ANSI style spans (fg, bg, bold, inverse, underline)")
 	cmd.Flags().IntVar(&maxBytes, "max-bytes", 0, "Maximum UTF-8/grapheme-safe text bytes per page (default 65536, max 1048576)")
@@ -1223,7 +1289,12 @@ func maybeRenderScreenshot(cfg config.Config, res *tmux.CaptureResult, screensho
 }
 
 func validateCLIScreenshot(cmd *cobra.Command, client *tmux.Client, cfg config.Config, session, screenshot, region string, scale float64, ruler bool) error {
-	if screenshot == "" && !cmd.Flags().Changed("region") && !cmd.Flags().Changed("scale") {
+	if screenshot == "" && !cmd.Flags().Changed("scale") {
+		if cmd.Flags().Changed("region") {
+			if _, err := render.ParseCropRegion(region); err != nil {
+				return &app.Error{Code: "invalid_argument", Message: "region: " + err.Error()}
+			}
+		}
 		return nil
 	}
 	if cmd.Flags().Changed("scale") && scale == 0 {
@@ -1236,14 +1307,32 @@ func validateCLIScreenshot(cmd *cobra.Command, client *tmux.Client, cfg config.C
 	return app.ValidateScreenshot(region, scale, cfg.Screenshot.FontSize, info.Cols, info.Rows, cfg.Screenshot.Ruler || ruler)
 }
 
+func validateOutputFormat(format string) error {
+	if strings.EqualFold(format, "text") || strings.EqualFold(format, "json") {
+		return nil
+	}
+	return &app.Error{Code: "invalid_argument", Message: fmt.Sprintf("format: unsupported format %q (expected \"text\" or \"json\")", format)}
+}
+
+func encodeCLIJSON(out io.Writer, v any, indent bool) error {
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	if indent {
+		enc.SetIndent("", "  ")
+	}
+	return enc.Encode(v)
+}
+
 func outputApplicationError(cmd *cobra.Command, format string, err error) {
 	if !strings.EqualFold(format, "json") || err == nil {
 		return
 	}
 	var appErr *app.Error
 	if errors.As(err, &appErr) {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(appErr)
+		_ = encodeCLIJSON(cmd.OutOrStdout(), appErr, false)
+		return
 	}
+	_ = encodeCLIJSON(cmd.OutOrStdout(), &app.Error{Code: "error", Message: err.Error()}, false)
 }
 
 func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format string) error {
@@ -1251,9 +1340,7 @@ func outputCaptureResult(cmd *cobra.Command, res *tmux.CaptureResult, format str
 		return nil
 	}
 	if strings.EqualFold(format, "json") {
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetIndent("", "  ")
-		return enc.Encode(res)
+		return encodeCLIJSON(cmd.OutOrStdout(), res, true)
 	}
 	if _, err := fmt.Fprintln(cmd.OutOrStdout(), res.Text); err != nil {
 		return err
@@ -1324,14 +1411,20 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Verify tmux installation, font resolution chain, and sandbox availability",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
 			bin, ver, err := tmux.ResolveBinary(cfg.Tmux.Binary)
 			if err != nil {
-				return fmt.Errorf("tmux check failed: %w", err)
+				err = fmt.Errorf("tmux check failed: %w", err)
+				outputApplicationError(cmd, format, err)
+				return err
 			}
 
 			drvName := cfg.Sandbox.Driver
@@ -1353,13 +1446,21 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			fullEngine, fullErr := sandbox.FullContainmentSupport(policy)
 			client, err := tmux.NewClient(bin, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			sessions, err := app.New(client, cfg.Runtime.MaxOutputBytes).List(cmd.Context())
 			if err != nil {
-				return fmt.Errorf("inspect namespace registry: %w", err)
+				err = fmt.Errorf("inspect namespace registry: %w", err)
+				outputApplicationError(cmd, format, err)
+				return err
 			}
-			reconcileIssues, _ := client.Reconcile(cmd.Context(), false)
+			reconcileIssues, err := client.Reconcile(cmd.Context(), false)
+			if err != nil {
+				err = fmt.Errorf("reconcile namespace: %w", err)
+				outputApplicationError(cmd, format, err)
+				return err
+			}
 			fonts := render.DiscoverLocalNerdFonts()
 			nativeScope := sandbox.NativeCleanupScope(resolvedDrvName, true)
 			if !cfg.Sandbox.Enabled {
@@ -1393,9 +1494,7 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 				report.FullContainmentReason = fullErr.Error()
 			}
 			if strings.EqualFold(format, "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(report)
+				return encodeCLIJSON(cmd.OutOrStdout(), report, true)
 			}
 
 			out := cmd.OutOrStdout()
@@ -1403,8 +1502,16 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			_, _ = fmt.Fprintf(out, "tmux socket:       %s\n", report.Socket)
 			_, _ = fmt.Fprintf(out, "containment mode:  %s\n", report.ContainmentMode)
 			_, _ = fmt.Fprintf(out, "sandbox driver:    %s (available: %v, cleanup_scope: %s)\n", report.SandboxDriver, report.SandboxAvailable, report.NativeCleanupScope)
-			_, _ = fmt.Fprintf(out, "protected server:  supported: %v %s\n", report.SandboxSupported, report.SandboxReason)
-			_, _ = fmt.Fprintf(out, "full containment:  engine: %s, supported: %v, cleanup_scope: %s %s\n", report.FullContainmentEngine, report.FullContainmentSupported, report.FullContainmentCleanupScope, report.FullContainmentReason)
+			if report.SandboxReason != "" {
+				_, _ = fmt.Fprintf(out, "protected server:  supported: %v (%s)\n", report.SandboxSupported, report.SandboxReason)
+			} else {
+				_, _ = fmt.Fprintf(out, "protected server:  supported: %v\n", report.SandboxSupported)
+			}
+			if report.FullContainmentReason != "" {
+				_, _ = fmt.Fprintf(out, "full containment:  engine: %s, supported: %v, cleanup_scope: %s (%s)\n", report.FullContainmentEngine, report.FullContainmentSupported, report.FullContainmentCleanupScope, report.FullContainmentReason)
+			} else {
+				_, _ = fmt.Fprintf(out, "full containment:  engine: %s, supported: %v, cleanup_scope: %s\n", report.FullContainmentEngine, report.FullContainmentSupported, report.FullContainmentCleanupScope)
+			}
 			globalState := "not found"
 			if report.ConfigProvenance.GlobalLoaded {
 				globalState = "loaded"
@@ -1421,8 +1528,8 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(out, "effective sandbox: enabled=%v containment=%s allow_network=%v driver=%s\n",
 				report.EffectiveSandbox.Enabled, report.EffectiveSandbox.Containment, report.EffectiveSandbox.AllowNetwork, report.EffectiveSandbox.Driver)
-			_, _ = fmt.Fprintf(out, "mcp policy:        allow_image_override=%v allow_kill_all=%v\n",
-				report.EffectiveMCP.AllowImageOverride, report.EffectiveMCP.AllowKillAll)
+			_, _ = fmt.Fprintf(out, "mcp policy:        allow_image_override=%v allow_kill_all=%v require_watcher=%v\n",
+				report.EffectiveMCP.AllowImageOverride, report.EffectiveMCP.AllowKillAll, report.EffectiveMCP.RequireWatcher)
 			for _, session := range report.Sessions {
 				if session.Protection == "legacy_unverified" {
 					_, _ = fmt.Fprintf(out, "legacy session: %s (protection unverified; restart to obtain current policy)\n", session.Name)
@@ -1432,6 +1539,7 @@ func newDoctorCmd(rootOpts *rootOptions) *cobra.Command {
 				_, _ = fmt.Fprintf(out, "reconcile [%s] %s: %s (recovery: %s)\n", issue.State, issue.Session, issue.Detail, issue.Recovery)
 			}
 			_, _ = fmt.Fprintf(out, "local nerd fonts:  %d discovered\n", len(report.DiscoveredFonts))
+			_, _ = fmt.Fprintf(out, "font chain:        procedural primitives -> local nerd fonts (%d) -> embedded symbols -> OS monospace\n", len(report.DiscoveredFonts))
 			_, _ = fmt.Fprintf(out, "embedded fallback: enabled (procedural primitives + embedded symbol fallback)\n")
 			return nil
 		},
@@ -1568,21 +1676,23 @@ func newLogCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Inspect the chronological flight recorder timeline of a session",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, runID, session)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			events, err := rec.ReadEvents()
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
 			if strings.EqualFold(format, "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetEscapeHTML(false)
-				enc.SetIndent("", "  ")
-				return enc.Encode(events)
+				return encodeCLIJSON(cmd.OutOrStdout(), events, true)
 			}
 
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
@@ -1618,19 +1728,22 @@ func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Export a self-contained, time-accurate HTML flight player for a recorded session",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			session := args[0]
 			rec, err := resolveRecordingSessionDir(cmd.Context(), rootOpts, recordDir, runID, session)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			outFile, err := recorder.GenerateHTMLReplay(rec, htmlPath)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 
 			if strings.EqualFold(format, "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
 				payload := map[string]any{
 					"session":   session,
 					"html_path": outFile,
@@ -1638,7 +1751,7 @@ func newReplayCmd(rootOpts *rootOptions) *cobra.Command {
 				if rec.Meta.RunID != "" {
 					payload["run_id"] = rec.Meta.RunID
 				}
-				return enc.Encode(payload)
+				return encodeCLIJSON(cmd.OutOrStdout(), payload, true)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Generated HTML flight replay: %s\n", outFile)
 			return err
@@ -1660,11 +1773,12 @@ func newVersionCmd() *cobra.Command {
 		Short: "Print taimux version, commit, build date, and runtime platform metadata",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			info := version.Info()
 			if strings.EqualFold(format, "json") {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(info)
+				return encodeCLIJSON(cmd.OutOrStdout(), info, true)
 			}
 			_, err := fmt.Fprintln(cmd.OutOrStdout(), version.String())
 			return err

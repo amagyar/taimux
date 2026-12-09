@@ -33,6 +33,14 @@ func (e *Error) Error() string {
 	return message
 }
 
+// Shared viewport dimension bounds enforced by both Start and Resize.
+const (
+	MinViewportCols = 1
+	MaxViewportCols = 1000
+	MinViewportRows = 1
+	MaxViewportRows = 500
+)
+
 func applicationError(err error) error {
 	if err == nil {
 		return nil
@@ -48,19 +56,31 @@ func applicationError(err error) error {
 	if errors.Is(err, tmux.ErrSessionEnded) {
 		return &Error{Code: "session_ended", Message: err.Error(), Cause: err}
 	}
+	if errors.Is(err, tmux.ErrWaitTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		return &Error{Code: "wait_timeout", Message: err.Error(), Cause: err}
+	}
+	if errors.Is(err, context.Canceled) {
+		return &Error{Code: "observation_cancelled", Message: err.Error(), Cause: err}
+	}
+	if errors.Is(err, tmux.ErrExecTimeout) {
+		return &Error{Code: "exec_timeout", Message: err.Error(), Cause: err}
+	}
 	code := "session_unavailable"
 	if strings.Contains(err.Error(), "does not exist") || strings.Contains(err.Error(), "no session named") {
 		code = "session_not_found"
+	} else if strings.Contains(err.Error(), "already exists") {
+		code = "session_already_exists"
 	} else if strings.Contains(err.Error(), "not found in visible viewport") {
 		code = "match_not_found"
 	} else if strings.Contains(err.Error(), "cannot be empty") ||
 		strings.Contains(err.Error(), "invalid session name") ||
+		strings.Contains(err.Error(), "cannot contain") ||
 		strings.Contains(err.Error(), "unsupported mouse") ||
 		strings.Contains(err.Error(), "outside the") ||
 		strings.Contains(err.Error(), "invalid match regex") {
 		code = "invalid_argument"
 	}
-	return &Error{Code: code, Message: err.Error()}
+	return &Error{Code: code, Message: err.Error(), Cause: err}
 }
 
 type Service struct {
@@ -99,8 +119,8 @@ func (s *Service) Session(ctx context.Context, name string) (*tmux.SessionInfo, 
 }
 
 func (s *Service) Start(ctx context.Context, opts tmux.StartOptions) (*tmux.SessionInfo, error) {
-	if opts.Cols < 0 || opts.Rows < 0 || opts.Cols > 4096 || opts.Rows > 4096 {
-		return nil, invalid("viewport", "dimensions must be between 1 and 4096 cells, or 0 for the default")
+	if opts.Cols < 0 || opts.Rows < 0 || opts.Cols > MaxViewportCols || opts.Rows > MaxViewportRows {
+		return nil, invalid("viewport", fmt.Sprintf("dimensions must be within cols %d..%d and rows %d..%d (or 0 for default)", MinViewportCols, MaxViewportCols, MinViewportRows, MaxViewportRows))
 	}
 	if err := opts.SandboxPolicy.Validate(); err != nil {
 		return nil, invalid("sandbox", err.Error())
@@ -128,8 +148,8 @@ func (s *Service) Start(ctx context.Context, opts tmux.StartOptions) (*tmux.Sess
 func (s *Service) List(ctx context.Context) ([]tmux.SessionInfo, error) { return s.Client.List(ctx) }
 
 func (s *Service) Resize(ctx context.Context, name string, cols, rows int) (*tmux.SessionInfo, error) {
-	if cols < 1 || cols > 1000 || rows < 1 || rows > 500 {
-		return nil, invalid("viewport", fmt.Sprintf("dimensions must be within cols 1..1000 and rows 1..500 (got %dx%d)", cols, rows))
+	if cols < MinViewportCols || cols > MaxViewportCols || rows < MinViewportRows || rows > MaxViewportRows {
+		return nil, invalid("viewport", fmt.Sprintf("dimensions must be within cols %d..%d and rows %d..%d (got %dx%d)", MinViewportCols, MaxViewportCols, MinViewportRows, MaxViewportRows, cols, rows))
 	}
 	bound, err := s.Client.Bind(ctx, name)
 	if err != nil {
@@ -290,7 +310,7 @@ func (s *Service) Exec(ctx context.Context, opts tmux.ExecOptions) (*tmux.ExecRe
 					res.RecordingError = recErr.Error()
 				}
 			}
-			return res, execErr
+			return res, applicationError(execErr)
 		}
 	}
 	job, err := s.Submit(ctx, SubmitOptions{Session: opts.Session, Command: opts.Command})
@@ -364,7 +384,11 @@ func (s *Service) Exec(ctx context.Context, opts tmux.ExecOptions) (*tmux.ExecRe
 		return result, pageErr
 	}
 	if current.State != "completed" {
-		return result, &Error{Code: current.State, Message: current.Reason, JobID: job.ID}
+		msg := current.Reason
+		if msg == "" {
+			msg = fmt.Sprintf("job ended in state %q", current.State)
+		}
+		return result, &Error{Code: current.State, Message: msg, JobID: job.ID, State: current.State}
 	}
 	return result, nil
 }
@@ -400,7 +424,7 @@ func (s *Service) Send(ctx context.Context, opts tmux.SendOptions) (*tmux.Captur
 		return nil, err
 	}
 	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, WaitForGone: opts.WaitForGone, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
-	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+	if err != nil && (errors.Is(err, tmux.ErrSessionEnded) || errors.Is(err, tmux.ErrWaitTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		err = applicationError(err)
 	}
 	if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
@@ -462,6 +486,9 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 	if info.PaneDead {
 		return nil, applicationError(&tmux.SessionEndedError{Session: opts.Session, ExitCode: info.ExitCode})
 	}
+	if err := s.checkWatcherGate(info); err != nil {
+		return nil, err
+	}
 	if opts.Match == "" {
 		if err := tmux.ValidateMouseBounds(opts, info.Cols, info.Rows); err != nil {
 			return nil, invalid("mouse", err.Error())
@@ -472,7 +499,7 @@ func (s *Service) Mouse(ctx context.Context, opts tmux.MouseOptions) (*tmux.Capt
 		return nil, err
 	}
 	res, err := bound.Capture(ctx, tmux.CaptureOptions{Session: opts.Session, IncludeANSI: true, Settle: opts.Settle, WaitFor: opts.WaitFor, WaitForNew: opts.WaitForNew, WaitForGone: opts.WaitForGone, BaselineText: &reply.Baseline, Timeout: opts.Timeout, Scrollback: opts.Scrollback, Styles: opts.Styles})
-	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+	if err != nil && (errors.Is(err, tmux.ErrSessionEnded) || errors.Is(err, tmux.ErrWaitTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		err = applicationError(err)
 	}
 	if dir, dirErr := runtimeDir(s.Client.Socket, info.ID); dirErr == nil {
@@ -507,8 +534,11 @@ func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.Captur
 	if err := ValidateMaxBytes(opts.MaxBytes); err != nil {
 		return nil, err
 	}
-	if opts.For < 0 || opts.For > 24*time.Hour {
+	if opts.For < 0 {
 		return nil, invalid("for", "must be nonnegative")
+	}
+	if opts.For > 24*time.Hour {
+		return nil, invalid("for", "must not exceed 24 hours")
 	}
 	bound, err := s.Client.Bind(ctx, opts.Session)
 	if err != nil {
@@ -519,7 +549,7 @@ func (s *Service) Wait(ctx context.Context, opts tmux.WaitOptions) (*tmux.Captur
 		return nil, s.sessionEndedFallback(opts.Session, err)
 	}
 	result, err := bound.Wait(ctx, opts)
-	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+	if err != nil && (errors.Is(err, tmux.ErrSessionEnded) || errors.Is(err, tmux.ErrWaitTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		err = applicationError(err)
 	}
 	if result != nil {
@@ -573,7 +603,7 @@ func (s *Service) Capture(ctx context.Context, opts tmux.CaptureOptions) (*tmux.
 		return nil, invalid("region", err.Error())
 	}
 	result, err := bound.Capture(ctx, opts)
-	if err != nil && errors.Is(err, tmux.ErrSessionEnded) {
+	if err != nil && (errors.Is(err, tmux.ErrSessionEnded) || errors.Is(err, tmux.ErrWaitTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		err = applicationError(err)
 	}
 	if result != nil {

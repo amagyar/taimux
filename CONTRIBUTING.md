@@ -23,8 +23,16 @@ Before opening a pull request, run the standard verification suite:
 
 ```bash
 go test ./...
-go test -race ./internal/app ./internal/tmux ./internal/mcp ./internal/recorder ./cmd/taimux
+go test -race ./...
 go vet ./...
+```
+
+For live full-containment conformance tests (matching the `linux-containment` job in `.github/workflows/security.yml`), build the test image from `containers/Containerfile` and specify the engine/image:
+
+```bash
+podman build -t localhost/taimux-sandbox:test -f containers/Containerfile containers
+TAIMUX_CONFORMANCE_ENGINE=podman TAIMUX_CONFORMANCE_IMAGE=localhost/taimux-sandbox:test \
+  go test -v ./internal/tmux -run TestContained
 ```
 
 All tests use isolated session namespaces and disposable temporary files so they do not interfere with personal `tmux` sessions.

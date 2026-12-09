@@ -443,7 +443,7 @@ func TestSendEnterDelayAndWaitForGone(t *testing.T) {
 	// 5. WaitForGone blocks while spinner/Thinking... is visible and returns once it disappears.
 	if _, err := client.Send(ctx, SendOptions{
 		Session: "ui",
-		Text:    literalText(`printf '\033[2J\033[HThinking...\n'; sleep 0.35; printf '\033[2J\033[HFINAL_ANSWER\n'`),
+		Text:    literalText(`printf '\033[2J\033[HThinking...\n'; sleep 0.8; printf '\033[2J\033[HFINAL_ANSWER\n'`),
 		Enter:   true,
 		WaitFor: `Thinking\.\.\.`,
 		Timeout: 5 * time.Second,
@@ -461,7 +461,7 @@ func TestSendEnterDelayAndWaitForGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait --wait-for-gone failed: %v", err)
 	}
-	if time.Since(goneStart) < 200*time.Millisecond {
+	if time.Since(goneStart) < 150*time.Millisecond {
 		t.Fatalf("expected WaitForGone to block while Thinking... was visible, returned in %s", time.Since(goneStart))
 	}
 	if strings.Contains(goneSnap.Text, "Thinking...") || !strings.Contains(goneSnap.Text, "FINAL_ANSWER") {

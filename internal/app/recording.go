@@ -328,7 +328,7 @@ func formatMouseEvent(opts tmux.MouseOptions) (string, string) {
 	if opts.Action == tmux.MouseActionScroll {
 		lines := opts.ScrollLines
 		if lines <= 0 {
-			lines = 1
+			lines = 3
 		}
 		return "scroll", fmt.Sprintf("scroll %s (%d,%d) x%d", opts.ScrollDirection, opts.Col, opts.Row, lines)
 	}

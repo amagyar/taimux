@@ -372,7 +372,7 @@ func TestMCPEnterDelayAndWaitForGone(t *testing.T) {
 	start := time.Now()
 	sendResp := srv.HandleRequest(ctx, Request{
 		JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call",
-		Params: json.RawMessage(`{"name":"taimux_send","arguments":{"name":"mcptui","text":"printf '\\033[2J\\033[HThinking...\\n'; sleep 0.25; printf '\\033[2J\\033[HMCP_DONE\\n'","enter":true,"enter_delay":"150ms","wait_for":"Thinking\\.\\.\\.","timeout_ms":5000}}`),
+		Params: json.RawMessage(`{"name":"taimux_send","arguments":{"name":"mcptui","text":"printf '\\033[2J\\033[HThinking...\\n'; sleep 0.8; printf '\\033[2J\\033[HMCP_DONE\\n'","enter":true,"enter_delay":"150ms","wait_for":"Thinking\\.\\.\\.","timeout_ms":5000}}`),
 	})
 	if res := sendResp.Result.(CallToolResult); res.IsError {
 		t.Fatalf("taimux_send with enter_delay failed: %+v", res)

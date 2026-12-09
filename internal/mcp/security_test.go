@@ -242,10 +242,12 @@ func TestMCPRequireWatcherGateEndToEnd(t *testing.T) {
 		t.Fatalf("start gated failed: %+v", res)
 	}
 
-	// 2. Without any watcher, exec, send, and job_submit MUST all fail with no_watcher.
+	// 2. Without any watcher, exec, send, mouse, and job_submit MUST all fail with no_watcher.
 	assertNoWatcher(t, callTool(2, "taimux_exec", map[string]any{"name": "gated", "command": "echo SHOULD_NOT_RUN_EXEC"}), "exec unwatched")
 	assertNoWatcher(t, callTool(3, "taimux_send", map[string]any{"name": "gated", "text": "echo SHOULD_NOT_RUN_SEND", "enter": true}), "send unwatched")
 	assertNoWatcher(t, callTool(4, "taimux_job_submit", map[string]any{"name": "gated", "command": "echo SHOULD_NOT_RUN_JOB"}), "job_submit unwatched")
+	assertNoWatcher(t, callTool(12, "taimux_mouse", map[string]any{"name": "gated", "action": "click", "col": 1, "row": 1}), "mouse click unwatched")
+	assertNoWatcher(t, callTool(13, "taimux_mouse", map[string]any{"name": "gated", "action": "scroll", "col": 1, "row": 1, "scroll_direction": "down"}), "mouse scroll unwatched")
 
 	// Verify none of the rejected inputs reached the pane.
 	capUnwatched := callTool(5, "taimux_capture", map[string]any{"name": "gated"})
@@ -328,6 +330,10 @@ func TestMCPRequireWatcherGateEndToEnd(t *testing.T) {
 	if jobRes.IsError || !strings.Contains(jobRes.Content[0].Text, `"job_id"`) {
 		t.Fatalf("expected watched job_submit to succeed, got %+v", jobRes)
 	}
+	mouseRes := callTool(14, "taimux_mouse", map[string]any{"name": "gated", "action": "click", "col": 1, "row": 1})
+	if mouseRes.IsError {
+		t.Fatalf("expected watched mouse click to succeed, got %+v", mouseRes)
+	}
 
 	// 5. Detach watcher -> send is rejected again with no_watcher.
 	roCancel()
@@ -340,4 +346,5 @@ func TestMCPRequireWatcherGateEndToEnd(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	assertNoWatcher(t, callTool(11, "taimux_send", map[string]any{"name": "gated", "text": "echo AFTER_DETACH", "enter": true}), "send after detach")
+	assertNoWatcher(t, callTool(15, "taimux_mouse", map[string]any{"name": "gated", "action": "click", "col": 1, "row": 1}), "mouse after detach")
 }

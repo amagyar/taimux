@@ -6,7 +6,7 @@ This document describes the trust boundaries, security guarantees, and explicit 
 
 | Actor / Input | Trust Level | Notes |
 | :--- | :--- | :--- |
-| **Human operator** | Trusted | Owns the host user account, global config (`~/.config/taimux/config.yaml`), CLI flags, and the directory trust store (`~/.config/taimux/trusted.json`). |
+| **Human operator** | Trusted | Owns the host user account, global config (`$XDG_CONFIG_HOME/taimux/config.yaml` / `~/.config/taimux/config.yaml`), CLI flags, and the directory trust store (`$XDG_CONFIG_HOME/taimux/trusted.json` / `~/.config/taimux/trusted.json`). |
 | **AI coding agent (MCP client)** | Untrusted / Constrained | Connects over stdio (`taimux mcp`) and invokes tools (`taimux_start`, `taimux_exec`, `taimux_send`, `taimux_kill`, etc.). May be prompt-injected or misconfigured. |
 | **Repository / `.taimux.yaml`** | Untrusted by default | Arbitrary cloned repositories may contain malicious `.taimux.yaml` files attempting binary execution or sandbox downgrade. |
 | **Other local OS users** | Untrusted | On multi-user Linux/macOS hosts, other users share `/tmp` and may attempt symlink or permission-squatting attacks. |
@@ -14,14 +14,14 @@ This document describes the trust boundaries, security guarantees, and explicit 
 ## Security Boundaries and Guarantees
 
 ### 1. Project Configuration Trust Gate & Monotonic Policy Merging
-- Project-local `.taimux.yaml` / `.taimux.yml` files are **ignored by default** with a stderr notice until the human operator explicitly trusts the containing directory via `taimux trust <dir>` (stored as canonical symlink-resolved paths in `0600` `~/.config/taimux/trusted.json`).
+- Project-local `.taimux.yaml` / `.taimux.yml` files are **ignored by default** with a stderr notice until the human operator explicitly trusts the containing directory via `taimux trust <dir>` (manageable via `--list` and `--revoke`, stored as canonical symlink-resolved paths in `0600` `$XDG_CONFIG_HOME/taimux/trusted.json` / `~/.config/taimux/trusted.json`).
 - Even inside a trusted directory, project configuration **cannot**:
   - Set executable paths (`tmux.binary` or `sandbox.custom_command`) — rejected with `policy_violation`.
   - Disable host-enabled sandboxing (`sandbox.enabled: true -> false`).
   - Re-enable network access when global config disables it (`sandbox.allow_network: false -> true`).
   - Downgrade containment (`sandbox.containment: full -> native`).
   - Expand `sandbox.writable_paths` outside the global writable set when global sandboxing is enabled.
-  - Enable MCP opt-in flags (`mcp.allow_image_override`, `mcp.allow_kill_all`).
+  - Enable MCP opt-in flags (`mcp.allow_image_override`, `mcp.allow_kill_all`) or disable global `mcp.require_watcher` (`true -> false`; trusted project config may only tighten `false -> true`).
 
 ### 2. MCP Host Policy Ceiling
 The MCP server treats host configuration as an upper bound (policy ceiling) that agent tool calls cannot weaken:
@@ -29,6 +29,7 @@ The MCP server treats host configuration as an upper bound (policy ceiling) that
 - Agents may only tighten containment (`native -> full`).
 - Container `image` overrides require explicit host opt-in (`mcp.allow_image_override: true`, default `false`).
 - Namespace-wide termination (`taimux_kill` with `all: true`) requires explicit host opt-in (`mcp.allow_kill_all: true`, default `false`).
+- When `mcp.require_watcher: true` is configured, sessions started via `taimux_start` enforce watcher gating (`exec`, `send`, `mouse`, and `job_submit` fail with `no_watcher` while no read-only watcher is attached).
 - Both `taimux_list` and `taimux_capture` report each session's effective `protection` (`protected`, `unrestricted`, or `legacy_unverified`).
 
 ### 3. Owner-Verified Local State and Bootstrap Storage

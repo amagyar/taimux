@@ -6,8 +6,8 @@ Security fixes are provided for the latest minor release of `taimux`.
 
 | Version | Supported |
 | :--- | :--- |
-| `0.1.x` | Yes |
-| `< 0.1.0` | No |
+| `0.2.x` | Yes |
+| `< 0.2.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -33,7 +33,7 @@ For details on `taimux`'s actors, trust boundaries, project configuration trust 
 
 ## Verifying Release Artifacts
 
-Official GitHub Releases publish SHA-256 checksums (`checksums.txt`), per-archive SPDX SBOMs (`*.sbom.spdx.json`), and a keyless Sigstore cosign signature (`checksums.txt.sig`) and certificate (`checksums.txt.pem`):
+Official GitHub Releases publish SHA-256 checksums (`checksums.txt`), per-archive SPDX SBOMs (`*.sbom.spdx.json`), GitHub SLSA build provenance attestations, and a keyless Sigstore cosign signature (`checksums.txt.sig`) and certificate (`checksums.txt.pem`):
 
 ```bash
 # 1. Verify the keyless Sigstore cosign signature on checksums.txt

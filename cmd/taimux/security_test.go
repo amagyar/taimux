@@ -133,4 +133,20 @@ func TestCLIRequireWatcherFlag(t *testing.T) {
 	if !strings.Contains(combined, "no_watcher") && !strings.Contains(combined, "requires an active read-only human watcher") {
 		t.Fatalf("expected no_watcher error, got: %s", combined)
 	}
+	for _, tc := range []struct {
+		label string
+		args  []string
+	}{
+		{"click", []string{"--socket", socket, "click", "gated", "1", "1"}},
+		{"scroll", []string{"--socket", socket, "scroll", "gated", "1", "1", "down"}},
+	} {
+		_, stderr, err := executeCLI(tc.args...)
+		if err == nil {
+			t.Fatalf("expected %s on unwatched --require-watcher session to fail", tc.label)
+		}
+		combined := err.Error() + "\n" + stderr
+		if !strings.Contains(combined, "no_watcher") && !strings.Contains(combined, "requires an active read-only human watcher") {
+			t.Fatalf("expected no_watcher error for %s, got: %s", tc.label, combined)
+		}
+	}
 }

@@ -151,6 +151,26 @@ func TestServiceSessionEndedAndRecordingFallback(t *testing.T) {
 			t.Fatalf("%s on vanished recorded session: expected session_ended (exit 13), got %v", name, callErr)
 		}
 	}
+
+	// Text-only MCP taimux_capture with region (no screenshot) preserves session_ended rather than running screenshot validation.
+	mcpSrv := mcp.NewServer(cfg, c)
+	mcpResp := mcpSrv.HandleRequest(ctx, mcp.Request{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("99"),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"taimux_capture","arguments":{"name":"vanished","region":"0,0,40,10"}}`),
+	})
+	mcpRes, ok := mcpResp.Result.(mcp.CallToolResult)
+	if !ok || !mcpRes.IsError || len(mcpRes.Content) == 0 {
+		t.Fatalf("expected MCP error for text-only region capture on vanished session, got %+v", mcpResp)
+	}
+	var mcpAppErr app.Error
+	if err := json.Unmarshal([]byte(mcpRes.Content[0].Text), &mcpAppErr); err != nil {
+		t.Fatalf("expected structured app.Error JSON, got %q", mcpRes.Content[0].Text)
+	}
+	if mcpAppErr.Code != "session_ended" || !strings.Contains(mcpAppErr.Message, "exit 13") {
+		t.Fatalf("expected session_ended (exit 13) for text-only region capture, got %+v", mcpAppErr)
+	}
 }
 
 func TestBusyShellErrorIsCommandNeutral(t *testing.T) {

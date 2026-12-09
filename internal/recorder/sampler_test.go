@@ -122,7 +122,7 @@ func TestStartBackgroundSamplerForRunDetachesWithSetsid(t *testing.T) {
 	}
 
 	scriptPath := filepath.Join(t.TempDir(), "fake-taimux")
-	script := "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n"
+	script := "#!/bin/sh\ntrap 'kill $child 2>/dev/null; exit 0' TERM\nsleep 30 &\nchild=$!\nwait $child\n"
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

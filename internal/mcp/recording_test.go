@@ -13,21 +13,22 @@ import (
 )
 
 func TestMCPRecordingParityWithSharedService(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
 	ctx := context.Background()
 	socket := fmt.Sprintf("taimux-mcp-rec-%d", time.Now().UnixNano())
 	client, err := tmux.NewClient("", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.KillAll(ctx) })
 
-	root := t.TempDir()
 	cfg := config.Default()
 	cfg.Tmux.Socket = socket
 	cfg.Recording.Enabled = true
 	cfg.Recording.OutputDir = root
 	cfg.Recording.IntervalMs = 200
 	srv := NewServer(cfg, client)
+	t.Cleanup(func() { _ = srv.Service.KillAll(ctx) })
 
 	call := func(tool string, args map[string]any) CallToolResult {
 		t.Helper()

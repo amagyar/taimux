@@ -20,11 +20,14 @@ func validateObservation(waitFor, waitForNew, waitForGone string, settle, timeou
 	if settle < 0 {
 		return invalid("settle", "must be nonnegative")
 	}
-	if settle > 24*time.Hour || timeout > 24*time.Hour {
-		return invalid("timeout", "observation durations must not exceed 24 hours")
+	if settle > 24*time.Hour {
+		return invalid("settle", "must not exceed 24 hours")
 	}
 	if timeout < 0 {
 		return invalid("timeout", "must be nonnegative")
+	}
+	if timeout > 24*time.Hour {
+		return invalid("timeout", "must not exceed 24 hours")
 	}
 	if scrollback < 0 || scrollback > render.MaxScrollback {
 		return invalid("scrollback", fmt.Sprintf("must be between 0 and %d", render.MaxScrollback))

@@ -15,16 +15,16 @@ import (
 )
 
 func TestServiceRecordingTransactionalRollback(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	badRoot := t.TempDir()
 	ctx := context.Background()
 	socket := fmt.Sprintf("taimux-app-rec-rb-%d", time.Now().UnixNano())
 	client, err := tmux.NewClient("", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.KillAll(ctx) })
 
 	// 1. Failing directory init rolls back the newly created tmux session.
-	badRoot := t.TempDir()
 	if err := os.WriteFile(filepath.Join(badRoot, "runs"), []byte("blocker"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +32,7 @@ func TestServiceRecordingTransactionalRollback(t *testing.T) {
 	cfg.Recording.Enabled = true
 	cfg.Recording.OutputDir = badRoot
 	svc := NewWithConfig(client, cfg)
+	t.Cleanup(func() { _ = svc.KillAll(ctx) })
 	if _, err := svc.Start(ctx, tmux.StartOptions{Name: "rb-dir", Command: []string{"/bin/sh"}}); err == nil {
 		t.Fatal("expected Start to fail when recording init fails")
 	}
@@ -76,26 +77,28 @@ func TestServiceRecordingTransactionalRollback(t *testing.T) {
 }
 
 func TestServiceRecordingLifecycleAndHealthReporting(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	workDir := t.TempDir()
 	ctx := context.Background()
 	socket := fmt.Sprintf("taimux-app-rec-life-%d", time.Now().UnixNano())
 	client, err := tmux.NewClient("", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.KillAll(ctx) })
 
-	root := t.TempDir()
 	cfg := config.Default()
 	cfg.Recording.Enabled = true
 	cfg.Recording.OutputDir = root
 	cfg.Recording.IntervalMs = 200
 	svc := NewWithConfig(client, cfg)
+	t.Cleanup(func() { _ = svc.KillAll(ctx) })
 
 	info, err := svc.Start(ctx, tmux.StartOptions{
 		Name:    "dev",
 		Cols:    80,
 		Rows:    24,
-		WorkDir: t.TempDir(),
+		WorkDir: workDir,
 		Command: []string{"/bin/sh"},
 	})
 	if err != nil {
@@ -190,20 +193,21 @@ func TestServiceRecordingLifecycleAndHealthReporting(t *testing.T) {
 }
 
 func TestSamplerStopsOnRapidKillAndNameReuse(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
 	ctx := context.Background()
 	socket := fmt.Sprintf("taimux-app-rec-reuse-%d", time.Now().UnixNano())
 	client, err := tmux.NewClient("", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.KillAll(ctx) })
 
-	root := t.TempDir()
 	cfg := config.Default()
 	cfg.Recording.Enabled = true
 	cfg.Recording.OutputDir = root
 	cfg.Recording.IntervalMs = 30
 	svc := NewWithConfig(client, cfg)
+	t.Cleanup(func() { _ = svc.KillAll(ctx) })
 
 	first, err := svc.Start(ctx, tmux.StartOptions{Name: "reuse", Command: []string{"/bin/sh"}})
 	if err != nil {
@@ -246,21 +250,22 @@ func TestSamplerStopsOnRapidKillAndNameReuse(t *testing.T) {
 }
 
 func TestServiceKillAndRollbackLeaveNoLateWrites(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
 	ctx := context.Background()
 	socket := fmt.Sprintf("taimux-app-rec-join-%d", time.Now().UnixNano())
 	client, err := tmux.NewClient("", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.KillAll(ctx) })
 
 	// 1. Rapid start/kill with fast sampler leaves no late writes after Kill returns.
-	root := t.TempDir()
 	cfg := config.Default()
 	cfg.Recording.Enabled = true
 	cfg.Recording.OutputDir = root
 	cfg.Recording.IntervalMs = 15
 	svc := NewWithConfig(client, cfg)
+	t.Cleanup(func() { _ = svc.KillAll(ctx) })
 
 	info, err := svc.Start(ctx, tmux.StartOptions{
 		Name:    "rapid-kill",

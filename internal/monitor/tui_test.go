@@ -239,15 +239,19 @@ func TestRunAttachSuspendResumeRoundTrip(t *testing.T) {
 	}()
 
 	// Wait for initial frame, then send 'w' to trigger watch attach handoff.
+	ready := false
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		outMu.Lock()
-		ready := strings.Contains(outBuf.String(), "TAIMUX TOP")
+		ready = strings.Contains(outBuf.String(), "TAIMUX TOP")
 		outMu.Unlock()
 		if ready {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("timed out waiting for initial TAIMUX TOP frame")
 	}
 	if _, err := io.WriteString(ptm, "w"); err != nil {
 		t.Fatalf("write 'w' failed: %v", err)
@@ -266,15 +270,19 @@ func TestRunAttachSuspendResumeRoundTrip(t *testing.T) {
 	}
 
 	// Wait for resume frame, then send 'q' to exit cleanly.
+	resumed := false
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		outMu.Lock()
-		resumed := strings.Contains(outBuf.String(), "Returned from api-test")
+		resumed = strings.Contains(outBuf.String(), "Returned from api-test")
 		outMu.Unlock()
 		if resumed {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if !resumed {
+		t.Fatalf("timed out waiting for resume frame 'Returned from api-test'")
 	}
 	if _, err := io.WriteString(ptm, "q"); err != nil {
 		t.Fatalf("write 'q' failed: %v", err)

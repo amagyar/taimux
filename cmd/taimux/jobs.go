@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -16,6 +14,13 @@ import (
 func newJobCmd(rootOpts *rootOptions) *cobra.Command {
 	root := &cobra.Command{Use: "job", Short: "Submit and observe durable session commands"}
 	root.Long = "Submit and observe durable session commands. Reads default to 64 KiB (maximum 1 MiB); runtime.max_output_bytes defaults to 256 MiB per job. Observer timeout and disconnect preserve accepted jobs."
+	shorts := map[string]string{
+		"submit": "Submit a durable command job in a session's stateful shell",
+		"status": "Inspect the current state and exit status of a durable job",
+		"output": "Read paginated UTF-8 output from a durable job",
+		"wait":   "Wait for a durable job to complete (0 waits indefinitely)",
+		"cancel": "Send Ctrl+C to cancel a running durable job",
+	}
 	for _, operation := range []string{"submit", "status", "output", "wait", "cancel"} {
 		operation := operation
 		var format string
@@ -28,13 +33,18 @@ func newJobCmd(rootOpts *rootOptions) *cobra.Command {
 			usage = "submit <name> <command>"
 			args = cobra.ExactArgs(2)
 		}
-		cmd := &cobra.Command{Use: usage, Short: "Durable job " + operation, Args: args, RunE: func(cmd *cobra.Command, args []string) error {
+		cmd := &cobra.Command{Use: usage, Short: shorts[operation], Args: args, RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateOutputFormat(format); err != nil {
+				return err
+			}
 			cfg, _, err := loadConfig(rootOpts, config.Overrides{})
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			client, err := tmux.NewClient(cfg.Tmux.Binary, cfg.Tmux.Socket)
 			if err != nil {
+				outputApplicationError(cmd, format, err)
 				return err
 			}
 			service := app.New(client, cfg.Runtime.MaxOutputBytes)
@@ -57,26 +67,28 @@ func newJobCmd(rootOpts *rootOptions) *cobra.Command {
 			if page, ok := result.(*app.JobOutput); ok && page == nil {
 				result = nil
 			}
-			if err != nil && !strings.EqualFold(format, "text") {
-				var appErr *app.Error
-				if errors.As(err, &appErr) {
-					_ = json.NewEncoder(cmd.OutOrStdout()).Encode(appErr)
-					return err
-				}
+			if err != nil && strings.EqualFold(format, "json") {
+				outputApplicationError(cmd, format, err)
+				return err
 			}
 			if strings.EqualFold(format, "text") {
 				if page, ok := result.(*app.JobOutput); ok && page != nil {
 					_, _ = fmt.Fprint(cmd.OutOrStdout(), page.Text)
 				} else if job, ok := result.(*app.Job); ok && job != nil {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", job.ID, job.State)
+					line := fmt.Sprintf("%s\t%s", job.ID, job.State)
+					if job.ExitCode != nil {
+						line += fmt.Sprintf("\texit=%d", *job.ExitCode)
+					}
+					if job.Reason != "" {
+						line += fmt.Sprintf("\treason=%s", job.Reason)
+					}
+					if job.OutputIncomplete {
+						line += "\toutput_incomplete=true"
+					}
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), line)
 				}
 			} else if result != nil {
-				_ = json.NewEncoder(cmd.OutOrStdout()).Encode(result)
-			} else if err != nil {
-				var appErr *app.Error
-				if errors.As(err, &appErr) {
-					_ = json.NewEncoder(cmd.OutOrStdout()).Encode(appErr)
-				}
+				_ = encodeCLIJSON(cmd.OutOrStdout(), result, false)
 			}
 			return err
 		}}

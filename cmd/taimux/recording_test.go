@@ -18,8 +18,10 @@ import (
 
 func TestCLIRecordingPreservesRunsAndUnrecordedReuse(t *testing.T) {
 	requireUnixSocketForCLI(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for _, name := range []string{"dev", "/"} {
 		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
 			socket := fmt.Sprintf("taimux-preserve-rec-%d", time.Now().UnixNano())
 			run := func(args ...string) string {
 				t.Helper()
@@ -30,7 +32,6 @@ func TestCLIRecordingPreservesRunsAndUnrecordedReuse(t *testing.T) {
 				return out
 			}
 			t.Cleanup(func() { _, _, _ = executeCLI("--socket", socket, "kill", "--all") })
-			parent := t.TempDir()
 			root := filepath.Join(parent, "recordings")
 			if err := os.Mkdir(root, 0o700); err != nil {
 				t.Fatal(err)
@@ -269,6 +270,10 @@ func TestRecordDaemonExitsCleanlyOnSIGTERM(t *testing.T) {
 	t.Cleanup(func() {
 		if daemon.Process != nil {
 			_ = daemon.Process.Kill()
+		}
+		select {
+		case <-waitCh:
+		case <-time.After(2 * time.Second):
 		}
 	})
 

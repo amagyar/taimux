@@ -145,7 +145,10 @@ func loadJob(dir, id string) (*jobRecord, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, &Error{Code: "job_not_found", Message: err.Error(), JobID: id}
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, &Error{Code: "job_not_found", Message: fmt.Sprintf("job %q not found", id), JobID: id}
+		}
+		return nil, &Error{Code: "job_unavailable", Message: fmt.Sprintf("job %q state is unavailable", id), JobID: id}
 	}
 	var job jobRecord
 	if err = json.Unmarshal(data, &job); err != nil {
@@ -230,7 +233,10 @@ func (s *Service) jobLocation(id string) (string, *jobRecord, error) {
 	}
 	dir, err := existingRuntimeDir(s.Client.Socket, sessionID)
 	if err != nil {
-		return "", nil, &Error{Code: "job_not_found", Message: err.Error(), JobID: id}
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil, &Error{Code: "job_not_found", Message: fmt.Sprintf("job %q not found", id), JobID: id}
+		}
+		return "", nil, &Error{Code: "job_unavailable", Message: fmt.Sprintf("job %q state is unavailable", id), JobID: id}
 	}
 	job, err := loadJob(dir, id)
 	return dir, job, err
@@ -347,11 +353,22 @@ func (s *Service) WaitJob(ctx context.Context, id string, timeout time.Duration)
 }
 
 func observationError(err error, id string) error {
-	code := "observation_cancelled"
 	if errors.Is(err, context.DeadlineExceeded) {
-		code = "observation_timeout"
+		return &Error{
+			Code:    "observation_timeout",
+			Message: fmt.Sprintf("timed out waiting for job %q; job may still be running (use job status, output, wait, or cancel)", id),
+			JobID:   id,
+			State:   "running",
+			Cause:   err,
+		}
 	}
-	return &Error{Code: code, Message: err.Error(), JobID: id, State: "running", Cause: err}
+	return &Error{
+		Code:    "observation_cancelled",
+		Message: fmt.Sprintf("observation cancelled for job %q; job may still be running (use job status, output, wait, or cancel)", id),
+		JobID:   id,
+		State:   "running",
+		Cause:   err,
+	}
 }
 func (s *Service) Cancel(ctx context.Context, id string) (*Job, error) {
 	_, record, err := s.jobLocation(id)

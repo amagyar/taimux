@@ -412,7 +412,7 @@ func standardFontDirs() []string {
 
 // DiscoverLocalNerdFonts scans standard OS font directories and returns paths of installed Nerd Fonts.
 func DiscoverLocalNerdFonts() []string {
-	var found []string
+	found := []string{}
 	for _, dir := range standardFontDirs() {
 		entries, err := os.ReadDir(dir)
 		if err != nil {

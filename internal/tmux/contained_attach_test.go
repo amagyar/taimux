@@ -359,7 +359,7 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 	defer v2R.Close()
 	defer v2W.Close()
 
-	var v1Out, v1Err, v2Out, v2Err bytes.Buffer
+	var v1Out, v1Err, v2Out, v2Err syncBuffer
 	v1Done := make(chan error, 1)
 	v2Done := make(chan error, 1)
 
@@ -370,7 +370,24 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 		v2Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v2R, Stdout: &v2Out, Stderr: &v2Err})
 	}()
 
-	time.Sleep(800 * time.Millisecond)
+	waitForWatchOutput := func(label string, buf *syncBuffer, done <-chan error) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if buf.Len() > 0 {
+				return
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("%s exited before producing output: %v", label, err)
+			default:
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s output", label)
+	}
+	waitForWatchOutput("viewer 1", &v1Out, v1Done)
+	waitForWatchOutput("viewer 2", &v2Out, v2Done)
 
 	// Send ordinary typing to viewer 1 -> must NOT reach shell.
 	_, _ = v1W.Write([]byte("echo WATCH_SHOULD_NOT_RUN\r"))
@@ -405,12 +422,12 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 	v3R, v3W, _ := os.Pipe()
 	defer v3R.Close()
 	defer v3W.Close()
-	var v3Out, v3Err bytes.Buffer
+	var v3Out, v3Err syncBuffer
 	v3Done := make(chan error, 1)
 	go func() {
 		v3Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v3R, Stdout: &v3Out, Stderr: &v3Err})
 	}()
-	time.Sleep(1200 * time.Millisecond)
+	waitForWatchOutput("viewer 3", &v3Out, v3Done)
 
 	hostPwnPath := filepath.Join("/tmp", fmt.Sprintf("taimux-host-pwn-%d", time.Now().UnixNano()))
 	t.Cleanup(func() { _ = os.Remove(hostPwnPath) })
@@ -440,12 +457,13 @@ func TestLiveContainedInteractiveAndWatchAttach(t *testing.T) {
 		v2R2, v2W2, _ := os.Pipe()
 		defer v2R2.Close()
 		defer v2W2.Close()
-		v2Err.Reset()
+		var v2Out2 syncBuffer
+		v2Err = syncBuffer{}
 		v2Done = make(chan error, 1)
 		go func() {
-			v2Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v2R2, Stdout: &v2Out, Stderr: &v2Err})
+			v2Done <- c.Attach(ctx, AttachOptions{Name: "ptybox", Watch: true, Stdin: v2R2, Stdout: &v2Out2, Stderr: &v2Err})
 		}()
-		time.Sleep(1200 * time.Millisecond)
+		waitForWatchOutput("viewer 2 re-attach", &v2Out2, v2Done)
 		v2W = v2W2
 	default:
 	}
@@ -552,6 +570,12 @@ func (b *syncBuffer) Len() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Len()
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestLiveContainedWatchEmergencyFailureThroughAttachProxy(t *testing.T) {

@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -308,5 +310,47 @@ sandbox:
 	}
 	if _, err := LoadFromPaths(globalStrict, weakDir, nil); err == nil {
 		t.Fatalf("expected policy violation when project config disables global mcp.require_watcher")
+	}
+}
+
+func TestSandboxConfigJSONSnakeCaseAndTmuxBinPolicyHint(t *testing.T) {
+	cfg := Default()
+	data, err := json.Marshal(cfg.Sandbox)
+	if err != nil {
+		t.Fatalf("marshal SandboxConfig: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal SandboxConfig map: %v", err)
+	}
+	for _, want := range []string{"enabled", "containment", "engine", "driver", "allow_network"} {
+		if _, ok := raw[want]; !ok {
+			t.Fatalf("expected snake_case key %q in SandboxConfig JSON, got %s", want, string(data))
+		}
+	}
+	for _, bad := range []string{"Enabled", "Containment", "AllowNetwork"} {
+		if _, ok := raw[bad]; ok {
+			t.Fatalf("unexpected PascalCase key %q in SandboxConfig JSON: %s", bad, string(data))
+		}
+	}
+
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmpDir)
+	projDir := filepath.Join(tmpDir, "proj")
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustDir(projDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, ".taimux.yaml"), []byte("tmux:\n  binary: /usr/local/bin/tmux\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = LoadFromPaths(filepath.Join(tmpDir, "missing.yaml"), projDir, nil)
+	if err == nil {
+		t.Fatalf("expected policy error for project tmux.binary")
+	}
+	if !strings.Contains(err.Error(), "--tmux-bin") || strings.Contains(err.Error(), "--tmux-binary") {
+		t.Fatalf("expected --tmux-bin hint in PolicyError, got: %v", err)
 	}
 }

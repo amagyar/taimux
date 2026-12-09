@@ -352,12 +352,12 @@ func TestEndToEndAgentWorkflowWithScreenshotAndRuler(t *testing.T) {
 
 func TestCLIFlightRecorderStartExecSendAndDifferentialFrames(t *testing.T) {
 	requireUnixSocketForCLI(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	recBaseDir := t.TempDir()
 	socket := fmt.Sprintf("taimux-rec-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		_, _, _ = executeCLI("--socket", socket, "kill", "--all")
 	})
-
-	recBaseDir := t.TempDir()
 	if _, stderr, err := executeCLI(
 		"--socket", socket,
 		"start", "rec-dev",
@@ -604,7 +604,7 @@ func TestCLIEnterDelayAndWaitForGone(t *testing.T) {
 	out, stderr, err := executeCLI(
 		"--socket", socket,
 		"send", "tui",
-		"--text", `printf '\033[2J\033[HWorking...\n'; sleep 0.3; printf '\033[2J\033[HCLI_DONE\n'`,
+		"--text", `printf '\033[2J\033[HWorking...\n'; sleep 0.8; printf '\033[2J\033[HCLI_DONE\n'`,
 		"--enter",
 		"--enter-delay", "150ms",
 		"--wait-for", `Working\.\.\.`,
@@ -853,7 +853,7 @@ func TestCLIDoctorAndStartEffectivePolicyOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("doctor text failed: %v", err)
 	}
-	for _, want := range []string{"global config:", "project config:", "ignored (untrusted)", "effective sandbox:", "mcp policy:"} {
+	for _, want := range []string{"global config:", "project config:", "ignored (untrusted)", "effective sandbox:", "mcp policy:", "require_watcher=", "font chain:"} {
 		if !strings.Contains(docText, want) {
 			t.Fatalf("expected doctor text to include %q, got:\n%s", want, docText)
 		}
@@ -862,6 +862,23 @@ func TestCLIDoctorAndStartEffectivePolicyOutput(t *testing.T) {
 	docJSON, _, err := executeCLI("--socket", socket, "doctor", "--format", "json")
 	if err != nil {
 		t.Fatalf("doctor json failed: %v", err)
+	}
+	var rawDoctor map[string]any
+	if err := json.Unmarshal([]byte(docJSON), &rawDoctor); err != nil {
+		t.Fatalf("unmarshal raw doctor JSON: %v", err)
+	}
+	if sb, ok := rawDoctor["effective_sandbox"].(map[string]any); !ok {
+		t.Fatalf("expected effective_sandbox object in doctor JSON")
+	} else {
+		if _, hasSnake := sb["allow_network"]; !hasSnake {
+			t.Fatalf("expected snake_case effective_sandbox keys, got %v", sb)
+		}
+		if _, hasPascal := sb["AllowNetwork"]; hasPascal {
+			t.Fatalf("unexpected PascalCase key in effective_sandbox: %v", sb)
+		}
+	}
+	if _, ok := rawDoctor["discovered_fonts"].([]any); !ok {
+		t.Fatalf("expected discovered_fonts to serialize as JSON array (not null), got %#v", rawDoctor["discovered_fonts"])
 	}
 	var report DoctorReport
 	if err := json.Unmarshal([]byte(docJSON), &report); err != nil {

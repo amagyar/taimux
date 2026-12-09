@@ -22,7 +22,8 @@ type Config struct {
 }
 
 // MCPConfig configures host policy ceiling knobs for the MCP server.
-// Configurable only from global config; project configs cannot weaken these.
+// Project configs cannot weaken global values; trusted project configs may only
+// tighten require_watcher from false to true.
 type MCPConfig struct {
 	AllowImageOverride bool `yaml:"allow_image_override" json:"allow_image_override"`
 	AllowKillAll       bool `yaml:"allow_kill_all" json:"allow_kill_all"`
@@ -67,15 +68,15 @@ type ViewportConfig struct {
 
 // SandboxConfig configures process sandboxing for spawned sessions.
 type SandboxConfig struct {
-	Enabled       bool     `yaml:"enabled"`
-	Containment   string   `yaml:"containment"`
-	Engine        string   `yaml:"engine"`
-	Driver        string   `yaml:"driver"`
-	AllowNetwork  bool     `yaml:"allow_network"`
-	WritablePaths []string `yaml:"writable_paths"`
-	Image         string   `yaml:"image"`
-	DockerImage   string   `yaml:"docker_image"`
-	CustomCommand []string `yaml:"custom_command"`
+	Enabled       bool     `yaml:"enabled" json:"enabled"`
+	Containment   string   `yaml:"containment" json:"containment"`
+	Engine        string   `yaml:"engine" json:"engine"`
+	Driver        string   `yaml:"driver" json:"driver"`
+	AllowNetwork  bool     `yaml:"allow_network" json:"allow_network"`
+	WritablePaths []string `yaml:"writable_paths" json:"writable_paths,omitempty"`
+	Image         string   `yaml:"image" json:"image,omitempty"`
+	DockerImage   string   `yaml:"docker_image" json:"docker_image,omitempty"`
+	CustomCommand []string `yaml:"custom_command" json:"custom_command,omitempty"`
 }
 
 // ScreenshotConfig configures the built-in ANSI-to-PNG rasterizer.
@@ -284,7 +285,7 @@ func mergeTrustedProjectConfig(cfg *Config, path string, workDir string) error {
 
 	// 1. Forbid executable paths in project config.
 	if proj.Tmux != nil && proj.Tmux.Binary != nil && strings.TrimSpace(*proj.Tmux.Binary) != "" {
-		return &PolicyError{Field: "tmux.binary", Message: "project config cannot set tmux.binary; configure it in global config or via --tmux-binary"}
+		return &PolicyError{Field: "tmux.binary", Message: "project config cannot set tmux.binary; configure it in global config or via --tmux-bin"}
 	}
 	if proj.Sandbox != nil && proj.Sandbox.CustomCommand != nil && len(*proj.Sandbox.CustomCommand) > 0 {
 		return &PolicyError{Field: "sandbox.custom_command", Message: "project config cannot set sandbox.custom_command; configure it in global config"}

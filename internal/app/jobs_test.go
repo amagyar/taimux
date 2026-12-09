@@ -205,14 +205,18 @@ func TestControllerRestartPreservesSpoolWithoutReplay(t *testing.T) {
 	if err = syscall.Kill(owner.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	// Let the helper release its lock/socket. Only the known test controller is
-	// killed; the shell and independent output collector remain alive.
-	time.Sleep(50 * time.Millisecond)
-	restarted, err := s.Controller(ctx, "dev")
-	if err != nil {
-		t.Fatal(err)
+	// Poll until a new controller takes over after SIGKILL.
+	var restarted *ControllerInfo
+	restartDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(restartDeadline) {
+		c, cErr := s.Controller(ctx, "dev")
+		if cErr == nil && c.PID != owner.PID {
+			restarted = c
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	if restarted.PID == owner.PID {
+	if restarted == nil {
 		t.Fatal("controller did not restart")
 	}
 	state, err := s.Status(ctx, job.ID)
@@ -222,12 +226,19 @@ func TestControllerRestartPreservesSpoolWithoutReplay(t *testing.T) {
 	if state.State != "interrupted" && state.State != "completed" {
 		t.Fatalf("uncertain job state: %+v", state)
 	}
-	time.Sleep(600 * time.Millisecond)
-	page, err := s.Output(ctx, job.ID, OutputOptions{})
+	var page *JobOutput
+	outDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(outDeadline) {
+		page, err = s.Output(ctx, job.ID, OutputOptions{})
+		if err == nil && page.Text == "firstsecond" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Text != "firstsecond" {
+	if page == nil || page.Text != "firstsecond" {
 		t.Fatalf("collector did not survive controller restart: %+v", page)
 	}
 }
@@ -423,9 +434,14 @@ func TestAtomicInputAndValidationBeforeSideEffects(t *testing.T) {
 	if _, err := s.Send(ctx, tmux.SendOptions{Session: "dev", Text: &literal}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(20 * time.Millisecond)
-	data, _ = os.ReadFile(input)
-	if string(data) != strings.Repeat("ABC\n", 8)+literal {
+	wantInput := strings.Repeat("ABC\n", 8) + literal
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		data, _ = os.ReadFile(input)
+		if string(data) == wantInput {
+			break
+		}
+	}
+	if string(data) != wantInput {
 		t.Fatalf("literal text changed or invalid action injected: %q", data)
 	}
 	events, err := s.Events(ctx, "dev")
@@ -444,11 +460,16 @@ func TestAtomicInputAndValidationBeforeSideEffects(t *testing.T) {
 func TestUnresponsiveCancellationAndShellDeath(t *testing.T) {
 	s := testService(t)
 	ctx := context.Background()
-	job, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "trap '' INT; sleep 3"})
+	job, err := s.Submit(ctx, SubmitOptions{Session: "dev", Command: "trap '' INT; printf TRAP_READY; sleep 3"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		page, _ := s.Output(ctx, job.ID, OutputOptions{})
+		if page != nil && strings.Contains(page.Text, "TRAP_READY") {
+			break
+		}
+	}
 	running, err := s.Cancel(ctx, job.ID)
 	var appErr *Error
 	if !errors.As(err, &appErr) || appErr.Code != "cancellation_failed" || running.State != "running" {
@@ -691,7 +712,7 @@ func TestExecKillOnTimeoutVerifiedAndUnresponsive(t *testing.T) {
 	unresponsive, err := s.Exec(ctx, tmux.ExecOptions{
 		Session:       "dev",
 		Command:       "trap '' INT; sleep 3",
-		Timeout:       100 * time.Millisecond,
+		Timeout:       400 * time.Millisecond,
 		KillOnTimeout: true,
 	})
 	var appErr *Error

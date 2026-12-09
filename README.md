@@ -8,7 +8,7 @@
 
 ## Requirements
 
-- `tmux >= 3.2` in `$PATH` (or configured via `.taimux.yaml`)
+- `tmux >= 3.2` in `$PATH` (or configured via global `~/.config/taimux/config.yaml` / `--tmux-bin`)
 
 ## Installation
 
@@ -28,14 +28,14 @@ go build -o taimux ./cmd/taimux
 
 ### Verifying Release Artifacts
 
-GitHub Releases publish SHA-256 checksums (`checksums.txt`), per-archive SPDX SBOMs (`*.sbom.spdx.json`), and a keyless Sigstore cosign signature (`checksums.txt.sig`) and certificate (`checksums.txt.pem`):
+GitHub Releases publish SHA-256 checksums (`checksums.txt`), per-archive SPDX SBOMs (`*.sbom.spdx.json`), GitHub SLSA build provenance attestations, and a keyless Sigstore cosign signature (`checksums.txt.sig`) and certificate (`checksums.txt.pem`):
 
 ```bash
 # 1. Verify the keyless Sigstore cosign signature on checksums.txt
 cosign verify-blob \
   --certificate checksums.txt.pem \
   --signature checksums.txt.sig \
-  --certificate-identity-regexp '^https://github\.com/.+/.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github\.com/amagyar/taimux/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   checksums.txt
 
@@ -48,16 +48,30 @@ For local snapshot builds without OIDC credentials, run `goreleaser release --sn
 ## Session Management & Human Oversight Commands
 
 ```bash
-# Verify tmux installation, discovered Nerd Fonts, and sandbox driver
+# Verify tmux installation, font resolution chain, config trust, and effective sandbox/MCP policies
 taimux doctor
+taimux version --format json
 
-# Start a new isolated session with locked manual viewport dimensions (120x36 default)
+# Trust (or revoke/list) project directories allowed to load local .taimux.yaml overrides
+taimux trust .
+taimux trust --list
+taimux trust --revoke .
+
+# Start a new isolated session with locked manual viewport dimensions (120x36 default; bounds 1..1000 x 1..500)
+# Optional flags: -C/--workdir, --cmd or positional `-- command...`, --sandbox, --containment,
+# --sandbox-engine, --sandbox-image, --sandbox-driver, --record, --record-dir, --keep, --require-watcher.
+# Global persistent flags: --socket <namespace>, --tmux-bin <path>.
 taimux start dev --cols 120 --rows 36
+taimux start dev -C /path/to/repo -- /bin/sh
+
+# Require an active read-only human watcher (`taimux attach -w`) before allowing exec/send/mouse/job_submit
+# (returns error code `no_watcher` when `watchers == 0`; can also be enforced globally via `mcp.require_watcher: true`)
+taimux start guarded --require-watcher
 
 # Keep the pane open after the foreground command exits (remain-on-exit) so the final screen and exit code stay inspectable
 taimux start app --keep --cmd "my-tui-app"
 
-# List active sessions (text table shows running / exited (N) status; JSON includes pane_dead and exit_code)
+# List active sessions (text table shows running / exited (N) status and WATCHERS count; JSON includes pane_dead, exit_code, watchers)
 taimux ls
 taimux ls --format json
 
@@ -133,7 +147,7 @@ taimux capture dev --cursor '<next_cursor>' --max-bytes 4096 --format json
 
 - **Viewport-relative imagery vs. snapshot-relative text:** Screenshots, `--region` crops, `--ruler` margins, `cursor_x`/`cursor_y`, and `click`/`scroll` targets are always relative to the visible pane—even when `--scrollback` is requested. Textual scrollback and `--styles` rows are relative to the captured snapshot, with `viewport_start_row` reporting where the visible viewport starts inside that snapshot.
 - **Unicode cell policy:** Parsing, style spans, rulers, crops, and PNG rasterization share one pinned UTF-8 grapheme/width policy matching default macOS/Linux tmux (`East Asian Ambiguous = 1 cell`, CJK Wide/Fullwidth = `2 cells`, combining marks = `0 cells`, VS16/ZWJ emoji = `2 cells`). Fallback fonts may differ visually in emoji art, but occupied cell positions and following columns remain aligned.
-- **Bounded pagination:** `capture`, `send`, `mouse`, `scroll`, and `wait` bound returned text via `--max-bytes` / `max_bytes` (default `65536`, max `1048576`) without splitting UTF-8 or grapheme clusters. Selected snapshots retain up to `16 MiB` of newest complete rows (reporting `omitted_rows`/`omitted_bytes` if capped) in a private `128 MiB` per-namespace cache shared across CLI and MCP with a 5-minute sliding expiry. Truncated text responses end with a `[taimux: truncated ...]` annotation; JSON/MCP return `snapshot_id`, `has_more`, `next_cursor`, `text_start_row`, and `text_start_col`. Continuations (`--cursor` / `cursor`) cannot be combined with new `scrollback`, `wait`, `styles`, or `screenshot` selectors, and return `budget_too_small`, `invalid_cursor`, or `cursor_expired` on errors.
+- **Bounded pagination:** `capture`, `send`, `mouse`, `scroll`, and `wait` bound returned text via `--max-bytes` / `max_bytes` (default `65536`, max `1048576`) without splitting UTF-8 or grapheme clusters. Selected snapshots retain up to `16 MiB` of newest complete rows (reporting `omitted_rows`/`omitted_bytes` if capped) in a private `128 MiB` per-namespace cache shared across CLI and MCP with a 5-minute sliding expiry. Truncated text responses end with a `[taimux: truncated ...]` annotation; JSON/MCP return `snapshot_id`, `has_more`, `next_cursor`, `text_start_row`, and `text_start_col`. Continuations (`--cursor` / `cursor`) cannot be combined with new `scrollback`, `wait`, `styles`, `trim`, `region`, `ruler`, `scale`, or `screenshot` selectors, and return `budget_too_small`, `invalid_cursor`, or `cursor_expired` on errors.
 - **Shared validation limits:** CLI, MCP, and standalone/recorder rendering enforce identical limits before injecting input or allocating images: `scale` in `[0.25, 4]`, `font_size` in `[6, 48]`, `scrollback` in `[0, 50000]`, crop regions strictly inside the viewport, and at most `16,000,000` pixels for both unscaled source and scaled destination images.
 
 ## Durable command jobs
@@ -237,9 +251,10 @@ EOF cancels observations and joins request workers; it leaves accepted jobs aliv
 
 Input modes, regular expressions, and numeric/render limits are validated before
 terminal actions. Observation durations are capped at 24 hours; mouse scroll
-actions at 1,000 ticks; screenshot scale at 16, font size at 128 points, and raster
-allocation at 64 megapixels. Literal mode protects tmux option parsing: use
-`--text` rather than passing tmux's `-l` flag through the named-key list.
+actions at 1,000 ticks; screenshot scale in `[0.25, 4]`, font size in `[6, 48]`
+points, and raster allocation at 16 megapixels. Literal mode protects tmux option
+parsing: use `--text` rather than passing tmux's `-l` flag through the named-key
+list.
 
 ## Opt-In Flight Recorder (`--record`, `log`, `replay`)
 
@@ -290,25 +305,28 @@ Standalone HTML exports embed frames and timeline data as HTML-escaped JSON rend
 
 | Tool Name | Required Args | Optional Args | Description |
 | :--- | :--- | :--- | :--- |
-| `taimux_start` | `name` | `cols`, `rows`, `command`, `workdir`, `keep`, `sandbox`, `containment`, `engine`, `image` | Starts an isolated session with `window-size manual` (`keep: true` enables `remain-on-exit`; `containment`: `native` default or `full`). |
+| `taimux_start` | `name` | `cols`, `rows`, `command`, `workdir`, `keep`, `sandbox`, `containment`, `engine`, `image` | Starts an isolated session with `window-size manual` (`keep: true` enables `remain-on-exit`; `containment`: `native` default or `full`; subject to host policy ceiling `mcp.allow_image_override` and `mcp.require_watcher`). |
 | `taimux_list` | *(none)* | *(none)* | Lists active sessions on the isolated `taimux` socket. |
 | `taimux_resize` | `name`, `cols`, `rows` | *(none)* | Resizes an active session's locked manual viewport dimensions while keeping `window-size manual`. |
-| `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions. |
+| `taimux_kill` | *(none)* | `name`, `all` | Terminates a specific session or all sessions (`all: true` requires host `mcp.allow_kill_all: true`). |
 | `taimux_exec` | `name`, `command` | `timeout_ms`, `kill_on_timeout` | Runs a shell command synchronously and returns isolated output + exit code. |
-| `taimux_send` | `name`, either `keys` or `text` | `enter`, `enter_delay`, `job_id`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Injects keys or literal text (with optional `enter_delay` pause before Enter), waits for settle/regex/disappearance, and optionally returns an `image/png` block. |
-| `taimux_mouse` | `name`, either (`col` and `row`) or `match` | `action`, `button`, `job_id`, `match_index`, `offset_col`, `offset_row`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Dispatches SGR 1006 coordinate or regex-matched mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
-| `taimux_wait` | `name` | `for_ms`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `screenshot`, `ruler`, `region`, `scale` | Pauses for `for_ms` and/or waits for terminal settle or regex appearance/disappearance conditions. |
-| `taimux_capture` | `name` | `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `trim`, `screenshot`, `ruler`, `region`, `scale` | Returns viewport JSON metadata (`cursor_x`, `cursor_y`, `cursor_visible`, optional scrollback, styles, text-level `region` crop, and `trim`) + optional base64 `image/png` content block. |
+| `taimux_send` | `name`, either `keys` or `text` | `enter`, `enter_delay`, `job_id`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `max_bytes`, `screenshot`, `ruler`, `region`, `scale` | Injects keys or literal text (with optional `enter_delay` pause before Enter), waits for settle/regex/disappearance, and optionally returns an `image/png` block. |
+| `taimux_mouse` | `name`, either (`col` and `row`) or `match` | `action`, `button`, `job_id`, `match_index`, `offset_col`, `offset_row`, `to_col`, `to_row`, `scroll_direction`, `scroll_lines`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `max_bytes`, `screenshot`, `ruler`, `region`, `scale` | Dispatches SGR 1006 coordinate or regex-matched mouse actions (`click`, `double_click`, `drag`, `scroll`) with optional `image/png` block. |
+| `taimux_wait` | `name` | `for_ms`, `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `max_bytes`, `screenshot`, `ruler`, `region`, `scale` | Pauses for `for_ms` and/or waits for terminal settle or regex appearance/disappearance conditions. |
+| `taimux_capture` | `name` | `settle_ms`, `wait_for`, `wait_for_new`, `wait_for_gone`, `timeout_ms`, `scrollback`, `styles`, `max_bytes`, `cursor`, `trim`, `screenshot`, `ruler`, `region`, `scale` | Returns viewport JSON metadata (`cursor_x`, `cursor_y`, `cursor_visible`, optional scrollback, styles, pagination `cursor`, text-level `region` crop, and `trim`) + optional base64 `image/png` content block. |
 | `taimux_job_submit` | `name`, `command` | — | Accepts a durable command and returns its job ID. |
 | `taimux_job_status` | `job_id` | — | Returns lifecycle and nullable final exit status. |
 | `taimux_job_output` | `job_id` | `offset`, `limit` | Reads normalized UTF-8 output with raw-byte continuation offsets. |
 | `taimux_job_wait` | `job_id` | `timeout_ms` | Observes completion without owning execution. |
 | `taimux_job_cancel` | `job_id` | — | Requests interruption and verifies its result. |
 
-## Configuration (`.taimux.yaml` / `~/.config/taimux/config.yaml`)
+## Configuration (`.taimux.yaml` / `.taimux.yml` & `$XDG_CONFIG_HOME/taimux/config.yaml`)
+
+Global defaults load from `$XDG_CONFIG_HOME/taimux/config.yaml` (defaulting to `~/.config/taimux/config.yaml`). Project-level `.taimux.yaml` / `.taimux.yml` files are **ignored by default** with a stderr notice until the directory is explicitly trusted via `taimux trust <dir>`. Even in trusted directories, `tmux.binary` and `sandbox.custom_command` are rejected (`policy_violation`), and sandbox/MCP settings can only tighten global defaults.
 
 ```yaml
 tmux:
+  binary: "" # Global config or --tmux-bin only (forbidden in project .taimux.yaml)
   socket: "taimux"
 
 viewport:
@@ -320,7 +338,9 @@ sandbox:
   containment: native # native (default) or full (dedicated Linux container; requires enabled: true)
   engine: auto # auto, podman, or docker (used only when containment: full)
   image: "" # Optional Linux OCI image with tmux and shell (falls back to docker_image)
-  driver: auto # auto (seatbelt on macOS, bwrap on Linux), seatbelt, bwrap, docker, custom, none
+  docker_image: "alpine:latest"
+  driver: auto # auto (seatbelt on macOS, bwrap on Linux), seatbelt, bwrap; docker/custom/none fail closed when enabled
+  custom_command: [] # Global config only (rejected when sandbox.enabled: true)
   allow_network: true
   writable_paths:
     - "."
@@ -341,7 +361,19 @@ recording:
 
 runtime:
   max_output_bytes: 268435456 # 256 MiB per durable job
+
+mcp:
+  allow_image_override: false # Global config opt-in for taimux_start image overrides
+  allow_kill_all: false # Global config opt-in for taimux_kill all: true
+  require_watcher: false # Enforce --require-watcher on sessions started via MCP
 ```
+
+### Environment Variables
+
+- `XDG_CONFIG_HOME` — overrides `~/.config` for `taimux/config.yaml` and `taimux/trusted.json`.
+- `XDG_STATE_HOME` — overrides `~/.local/state` for the user-level flight recording run index.
+- `TAIMUX_BINARY_PATH` — overrides the resolved binary path in the `npm` wrapper (`npm/taimux/bin/taimux.js`).
+- `TAIMUX_CONFORMANCE_ENGINE`, `TAIMUX_CONFORMANCE_IMAGE` — select container engine (`podman` or `docker`) and image when running live full-containment conformance tests.
 
 ## Protected sessions and server routing
 
@@ -351,7 +383,7 @@ Sandboxing applies to the complete tmux server and its descendants. Server comma
 | :--- | :--- |
 | macOS Seatbelt (`auto` on macOS) | Supports `allow_network: true` and `false`; Unix control access is reserved for host clients; confined descendants cannot connect back to the server. |
 | Linux Bubblewrap (`auto` on Linux) | Requires `allow_network: false`, user/PID/network namespaces, and seccomp support. Private runtime views and an inherited socket filter also block foreign pathname Unix sockets, including connectionless datagrams exposed through workspace mounts. |
-| Docker | Fails closed: a verified complete-server image and isolated host-control transport are not yet available. Pane-only containers are not treated as protected servers. |
+| Legacy native `driver: docker` | Fails closed: pane-only native Docker containers are not treated as protected servers. Use opt-in `sandbox.containment: full` with `sandbox.engine: docker` (verified on Linux) below instead. |
 | `custom`, `none`, or an empty driver | Rejected when sandboxing is enabled. Use `sandbox.enabled: false` for explicitly unrestricted sessions. |
 
 On Linux, configure the network policy before starting a protected session:
@@ -405,8 +437,8 @@ Owner-only registry metadata lives under `/tmp/taimux-state-<uid>` (resolved to 
 
 Watchers use an internal grouped tmux session sharing the original panes, with independent prefix options and a persistent default watch key table. Those internal views are omitted from `ls` and removed when no longer needed. This keeps Ctrl+K active after Ctrl+B/Escape without changing interactive session bindings.
 
-Native macOS cleanup covers tracked processes in inherited OS sessions, including ordinary reparented children. A descendant that creates a new OS session outside tracked ownership is outside the termination guarantee and retains its inherited sandbox restrictions. Native Seatbelt remains the default; verified full daemon cleanup is planned as a separate opt-in container/VM mode and is currently unavailable. Restart protected sessions created by earlier development builds to populate the new process-ownership metadata.
+Native macOS cleanup covers tracked processes in inherited OS sessions, including ordinary reparented children. A descendant that creates a new OS session outside tracked ownership is outside the native termination guarantee and retains its inherited sandbox restrictions. Native Seatbelt remains the default; for verified daemon-inclusive teardown, opt into full container containment (`--sandbox --containment full`) as documented above. Restart protected sessions created by earlier development builds to populate the new process-ownership metadata.
 
 ## Development checks
 
-Run `go test ./...` and `go vet ./...` with Go 1.26+, tmux, and Python 3 installed. Native security tests also require Seatbelt on macOS or Bubblewrap with namespace/seccomp support on Linux, plus permission to create Unix sockets and PTYs. The tests use isolated session namespaces and disposable files. `.github/workflows/security.yml` runs these checks on macOS and Ubuntu.
+Run `go test ./...`, `go test -race ./...`, and `go vet ./...` with Go 1.26+, tmux, and Python 3 installed. Native security tests also require Seatbelt on macOS or Bubblewrap with namespace/seccomp support on Linux, plus permission to create Unix sockets and PTYs. For live full-containment conformance tests on Linux (also run in `.github/workflows/security.yml` `linux-containment`), build `containers/Containerfile` and set `TAIMUX_CONFORMANCE_ENGINE` (`podman` or `docker`) and `TAIMUX_CONFORMANCE_IMAGE`. The tests use isolated session namespaces and disposable files.
