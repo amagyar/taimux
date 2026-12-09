@@ -1,6 +1,6 @@
 {
   "name": "@taimux/cli-linux-x64",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Linux x64 binary for taimux",
   "license": "Apache-2.0",
   "repository": {
