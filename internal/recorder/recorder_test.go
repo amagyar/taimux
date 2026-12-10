@@ -128,13 +128,14 @@ func TestRunSamplerDifferentialAndTimingAccuracy(t *testing.T) {
 		t.Fatalf("InitSession failed: %v", err)
 	}
 
-	// Simulate 8 sampler ticks at 40ms intervals:
+	// Simulate 8 sampler ticks at 60ms intervals:
 	// Tick 0: "step 1" (new frame)
 	// Tick 1, 2, 3: "step 1" (idle - 3 duplicate ticks must be skipped)
-	// Tick 4: "step 2" (new frame after ~160ms)
+	// Tick 4: "step 2" (new frame after ~240ms)
 	// Tick 5, 6: "step 2" (idle - 2 duplicate ticks must be skipped)
-	// Tick 7: "step 3" (new frame after ~280ms)
+	// Tick 7: "step 3" (new frame after ~420ms)
 	// Tick 8: ErrSessionEnded
+	const tickInterval = 60 * time.Millisecond
 	tickStates := []string{
 		"step 1",
 		"step 1",
@@ -146,11 +147,13 @@ func TestRunSamplerDifferentialAndTimingAccuracy(t *testing.T) {
 		"step 3",
 	}
 	idx := 0
+	var captureMs []int64
+	lastState := ""
 
 	err = RunSampler(context.Background(), SamplerOptions{
 		Recorder:   rec,
 		Session:    "sampler-test",
-		Interval:   40 * time.Millisecond,
+		Interval:   tickInterval,
 		Screenshot: config.Default().Screenshot,
 		SnapshotFunc: func(_ context.Context) (*tmux.CaptureResult, error) {
 			if idx >= len(tickStates) {
@@ -158,6 +161,10 @@ func TestRunSamplerDifferentialAndTimingAccuracy(t *testing.T) {
 			}
 			text := tickStates[idx]
 			idx++
+			if text != lastState {
+				captureMs = append(captureMs, time.Now().UTC().UnixMilli()-rec.Meta.StartUnixMs)
+				lastState = text
+			}
 			return &tmux.CaptureResult{
 				Session:       "sampler-test",
 				Cols:          80,
@@ -181,15 +188,33 @@ func TestRunSamplerDifferentialAndTimingAccuracy(t *testing.T) {
 	if len(events) != 3 {
 		t.Fatalf("expected exactly 3 differential frame events across 8 ticks, got %d: %+v", len(events), events)
 	}
+	if len(captureMs) != 3 {
+		t.Fatalf("expected 3 captured state transitions, got %d", len(captureMs))
+	}
 
-	// Verify real-time elapsed_ms spacing between step 1 (tick 0) and step 2 (tick 4 >= 120ms later)
+	// Verify real-time elapsed_ms spacing is preserved across skipped idle ticks
+	// without being brittle to per-frame PNG rasterization/fsync jitter on shared CI runners.
+	if !(events[0].ElapsedMs < events[1].ElapsedMs && events[1].ElapsedMs < events[2].ElapsedMs) {
+		t.Fatalf("expected strictly increasing elapsed_ms across steps, got events=%+v", events)
+	}
+	for i, ev := range events {
+		if ev.ElapsedMs < captureMs[i] {
+			t.Fatalf("event %d elapsed_ms (%d) preceded its capture time (%d)", i, ev.ElapsedMs, captureMs[i])
+		}
+	}
+	// Step 1 -> Step 2 spans 4 ticks (~240ms) and Step 2 -> Step 3 spans 3 ticks (~180ms);
+	// total span across 7 ticks (~420ms) proves idle ticks were not compressed out of the timeline.
 	delta12 := events[1].ElapsedMs - events[0].ElapsedMs
-	if delta12 < 100 {
-		t.Fatalf("expected step 2 elapsed_ms to be >= 100ms after step 1, got delta=%dms (events=%+v)", delta12, events)
+	if delta12 < 120 {
+		t.Fatalf("expected step 2 elapsed_ms to be >= 120ms after step 1, got delta=%dms (events=%+v)", delta12, events)
 	}
 	delta23 := events[2].ElapsedMs - events[1].ElapsedMs
-	if delta23 < 70 {
-		t.Fatalf("expected step 3 elapsed_ms to be >= 70ms after step 2, got delta=%dms (events=%+v)", delta23, events)
+	if delta23 < 80 {
+		t.Fatalf("expected step 3 elapsed_ms to be >= 80ms after step 2, got delta=%dms (events=%+v)", delta23, events)
+	}
+	totalDelta := events[2].ElapsedMs - events[0].ElapsedMs
+	if totalDelta < 300 {
+		t.Fatalf("expected total elapsed_ms span across 7 ticks to be >= 300ms, got %dms (events=%+v)", totalDelta, events)
 	}
 
 	entries, err := os.ReadDir(filepath.Join(rec.Dir, "frames"))
