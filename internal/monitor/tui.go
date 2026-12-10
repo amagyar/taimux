@@ -116,16 +116,30 @@ func NewUIState(explicitNamespace string, width, height int) *UIState {
 func (u *UIState) ApplySnapshot(snap BoardSnapshot) {
 	prevKey := u.Selected
 	u.Snapshot = snap
-	if snap.SelectedKey.ID != "" {
-		u.Selected = snap.SelectedKey
-	} else if len(snap.Sessions) == 0 {
+	if len(snap.Sessions) == 0 {
 		u.Selected = SessionKey{}
+	} else if u.Selected.ID != "" && snapshotContainsSession(snap.Sessions, u.Selected) {
+		// Preserve the user's current selection when it is still present,
+		// even if the snapshot was collected for an older selection.
+	} else if snap.SelectedKey.ID != "" {
+		u.Selected = snap.SelectedKey
+	} else {
+		u.Selected = snap.Sessions[0].Key()
 	}
 	if u.Selected != prevKey {
 		u.PanCol = 0
 		u.PanRow = 0
 		u.EventsScroll = 0
 	}
+}
+
+func snapshotContainsSession(sessions []SessionEntry, key SessionKey) bool {
+	for _, s := range sessions {
+		if s.Namespace == key.Namespace && s.Info.ID == key.ID {
+			return true
+		}
+	}
+	return false
 }
 
 // SelectedEntry returns the currently selected SessionEntry, if any.
@@ -1056,14 +1070,11 @@ func Run(ctx context.Context, opts RunOptions) error {
 		waitReader()
 	}()
 
-	snapCh := make(chan BoardSnapshot, 4)
-	refreshReq := make(chan struct{}, 1)
-	triggerRefresh := func() {
-		select {
-		case refreshReq <- struct{}{}:
-		default:
-		}
+	type pollResult struct {
+		gen  uint64
+		snap BoardSnapshot
 	}
+	snapCh := make(chan pollResult, 4)
 
 	// Perform an initial synchronous collection so the first frame has live data.
 	ui.ApplySnapshot(opts.Collector.Collect(ctx, ui.Selected, ui.EventsOpen))
@@ -1080,21 +1091,55 @@ func Run(ctx context.Context, opts RunOptions) error {
 	ticker := time.NewTicker(opts.Interval)
 	defer ticker.Stop()
 
+	var pollGen uint64
 	polling := false
+	pollPending := false
+	var pollCancel context.CancelFunc
+	defer func() {
+		if pollCancel != nil {
+			pollCancel()
+		}
+	}()
+
 	startPoll := func() {
 		if polling {
 			return
 		}
 		polling = true
+		pollPending = false
+		gen := pollGen
 		sel := ui.Selected
 		incEvents := ui.EventsOpen
+		pollCtx, cancel := context.WithCancel(ctx)
+		pollCancel = cancel
 		go func() {
-			snap := opts.Collector.Collect(ctx, sel, incEvents)
+			defer cancel()
+			snap := opts.Collector.Collect(pollCtx, sel, incEvents)
 			select {
-			case snapCh <- snap:
+			case snapCh <- pollResult{gen: gen, snap: snap}:
 			case <-ctx.Done():
 			}
 		}()
+	}
+
+	requestFreshPoll := func() {
+		pollGen++
+		if polling {
+			pollPending = true
+			if pollCancel != nil {
+				pollCancel()
+			}
+			return
+		}
+		startPoll()
+	}
+
+	invalidateInFlightPoll := func() {
+		pollGen++
+		pollPending = false
+		if pollCancel != nil {
+			pollCancel()
+		}
 	}
 
 	for {
@@ -1115,13 +1160,17 @@ func Run(ctx context.Context, opts RunOptions) error {
 				draw()
 			}
 			startPoll()
-		case <-refreshReq:
-			startPoll()
-		case snap := <-snapCh:
+		case res := <-snapCh:
 			polling = false
-			ui.ClearExpiredStatus(time.Now())
-			ui.ApplySnapshot(snap)
-			draw()
+			pollCancel = nil
+			if res.gen == pollGen {
+				ui.ClearExpiredStatus(time.Now())
+				ui.ApplySnapshot(res.snap)
+				draw()
+			}
+			if pollPending {
+				startPoll()
+			}
 		case ev := <-inputCh:
 			action := ui.HandleInput(ev, time.Now())
 			switch action.Kind {
@@ -1129,10 +1178,11 @@ func Run(ctx context.Context, opts RunOptions) error {
 				return nil
 			case ActionRefresh:
 				draw()
-				triggerRefresh()
+				requestFreshPoll()
 			case ActionWatch, ActionAttach:
 				watch := action.Kind == ActionWatch
 				if opts.AttachFunc != nil {
+					invalidateInFlightPoll()
 					// Cleanly suspend stdin polling and restore terminal before handing off to tmux attach.
 					stopReader()
 					waitReader()
@@ -1157,6 +1207,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 				}
 			case ActionKill:
 				if opts.KillFunc != nil {
+					invalidateInFlightPoll()
 					killCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 					killErr := opts.KillFunc(killCtx, action.Target.Namespace, action.Target.Name, action.Target.SessionID)
 					cancel()

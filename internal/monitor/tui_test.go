@@ -339,3 +339,191 @@ func TestUIStateStatusBannerAutoClears(t *testing.T) {
 		t.Fatalf("expected status banner cleared on next keypress, got %q", ui.StatusMsg)
 	}
 }
+
+func TestUIStateApplySnapshotPreservesUserSelectionAgainstStalePoll(t *testing.T) {
+	ui := NewUIState("", 100, 25)
+	snap := sampleSnapshot()
+	ui.ApplySnapshot(snap)
+
+	// User switches selection to session 1 ("opencode", id-a).
+	ui.Selected = SessionKey{Namespace: "taimux", ID: "id-a"}
+
+	// A stale snapshot collected for session 0 ("api-test", id-b) arrives.
+	stale := sampleSnapshot()
+	stale.SelectedKey = SessionKey{Namespace: "project-b", ID: "id-b"}
+	ui.ApplySnapshot(stale)
+
+	if ui.Selected != (SessionKey{Namespace: "taimux", ID: "id-a"}) {
+		t.Fatalf("expected ApplySnapshot to preserve id-a, got %+v", ui.Selected)
+	}
+
+	// If the currently selected session disappears, selection falls back to snapshot's SelectedKey.
+	gone := sampleSnapshot()
+	gone.Sessions = gone.Sessions[:1] // only id-b remains
+	gone.SelectedKey = SessionKey{Namespace: "project-b", ID: "id-b"}
+	ui.ApplySnapshot(gone)
+
+	if ui.Selected != (SessionKey{Namespace: "project-b", ID: "id-b"}) {
+		t.Fatalf("expected fallback to id-b when id-a disappears, got %+v", ui.Selected)
+	}
+}
+
+func TestRunMouseClickDuringInFlightPollDoesNotRevertSelection(t *testing.T) {
+	ptm, pts, err := openTestPTY()
+	if err != nil {
+		t.Skipf("openTestPTY unavailable in this environment: %v", err)
+	}
+	defer ptm.Close()
+	defer pts.Close()
+
+	var outMu sync.Mutex
+	var outBuf strings.Builder
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := ptm.Read(buf)
+			if n > 0 {
+				outMu.Lock()
+				outBuf.Write(buf[:n])
+				outMu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var mu sync.Mutex
+	blockSecondTest2Poll := false
+	test2PollStarted := make(chan struct{}, 1)
+	releaseTest2Poll := make(chan struct{})
+	test1CapturedAfterClick := make(chan struct{}, 1)
+	afterClick := false
+
+	c := NewCollector(CollectorOptions{ExplicitNamespace: "taimux"})
+	c.listNamespace = func(ctx context.Context, ns string) ([]tmux.SessionInfo, error) {
+		return []tmux.SessionInfo{
+			{ID: "id-1", Name: "test", Cols: 80, Rows: 24, Protection: "protected"},
+			{ID: "id-2", Name: "test2", Cols: 80, Rows: 24, Protection: "protected"},
+		}, nil
+	}
+	c.sessionJobs = func(string, string) ([]app.Job, error) { return nil, nil }
+	c.activeRecordingDir = func(string, string) (string, error) { return "", nil }
+	c.captureSession = func(ctx context.Context, ns, name string) (*tmux.CaptureResult, error) {
+		mu.Lock()
+		shouldBlock := blockSecondTest2Poll && name == "test2"
+		if shouldBlock {
+			blockSecondTest2Poll = false
+		}
+		isAfterClick := afterClick
+		mu.Unlock()
+
+		if shouldBlock {
+			select {
+			case test2PollStarted <- struct{}{}:
+			default:
+			}
+			// Simulate a slow in-flight poll that ignores ctx cancellation and
+			// finishes only after the user has already clicked "test".
+			<-releaseTest2Poll
+		}
+		if isAfterClick && name == "test" {
+			select {
+			case test1CapturedAfterClick <- struct{}{}:
+			default:
+			}
+		}
+		return &tmux.CaptureResult{Session: name, Cols: 80, Rows: 24, Text: "PREVIEW_" + name}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- Run(ctx, RunOptions{
+			Stdin:             pts,
+			Stdout:            pts,
+			Collector:         c,
+			ExplicitNamespace: "taimux",
+			Interval:          80 * time.Millisecond,
+		})
+	}()
+
+	waitForText := func(needle string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			outMu.Lock()
+			ok := strings.Contains(outBuf.String(), needle)
+			outMu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %q in TUI output", needle)
+	}
+
+	// Wait for initial render with "test" selected.
+	waitForText("PREVIEW_test")
+
+	// Click on "test2" (sidebar row 3 -> 1-based row 4, col 3).
+	if _, err := io.WriteString(ptm, "\x1b[<0;3;4M\x1b[<0;3;4m"); err != nil {
+		t.Fatalf("write click test2 failed: %v", err)
+	}
+	waitForText("PREVIEW_test2")
+
+	// Arm blocking for the next periodic poll of "test2".
+	mu.Lock()
+	blockSecondTest2Poll = true
+	mu.Unlock()
+
+	select {
+	case <-test2PollStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for in-flight test2 poll to start")
+	}
+
+	// While the "test2" poll is in flight, click on "test" (sidebar row 2 -> 1-based row 3, col 3).
+	mu.Lock()
+	afterClick = true
+	mu.Unlock()
+	if _, err := io.WriteString(ptm, "\x1b[<0;3;3M\x1b[<0;3;3m"); err != nil {
+		t.Fatalf("write click test failed: %v", err)
+	}
+
+	// Give the event loop a moment to process the click before releasing the stale poll.
+	time.Sleep(40 * time.Millisecond)
+	close(releaseTest2Poll)
+
+	// Verify a fresh poll for "test" runs and completes after the stale "test2" poll finishes.
+	select {
+	case <-test1CapturedAfterClick:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fresh capture of 'test' after clicking during in-flight poll")
+	}
+
+	// Let one more tick settle and verify the latest rendered frame still has "> test" selected, not "> test2".
+	time.Sleep(120 * time.Millisecond)
+	outMu.Lock()
+	fullOut := render.StripANSI(outBuf.String())
+	outMu.Unlock()
+	lastTestIdx := strings.LastIndex(fullOut, "> test ")
+	lastTest2Idx := strings.LastIndex(fullOut, "> test2 ")
+	if lastTestIdx < 0 || lastTestIdx < lastTest2Idx {
+		t.Fatalf("expected final selection to stay on 'test' (lastTestIdx=%d, lastTest2Idx=%d)", lastTestIdx, lastTest2Idx)
+	}
+
+	if _, err := io.WriteString(ptm, "q"); err != nil {
+		t.Fatalf("write 'q' failed: %v", err)
+	}
+	select {
+	case err := <-runErrCh:
+		if err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Run to exit after 'q'")
+	}
+}
