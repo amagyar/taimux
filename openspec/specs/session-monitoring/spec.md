@@ -71,7 +71,7 @@ The monitor SHALL provide a collapsible events drawer (`e`) for the selected ses
 - **THEN** the drawer displays recent controller lifecycle events (such as `start`, `exec`, `send`, and job transitions) from the session's action log
 
 ### Requirement: Keyboard and SGR mouse navigation with watch and interactive attach handoff
-The monitor SHALL support keyboard and SGR mouse navigation (click to select/focus, double-click to watch, wheel to scroll). Selecting watch (`Enter`, `w`, or double-click) SHALL suspend the TUI and hand off to read-only `taimux attach -w`, while `a` SHALL hand off to interactive `taimux attach`. On detach, the monitor SHALL resume cleanly and refresh state.
+The monitor SHALL support keyboard and SGR mouse navigation (click to select/focus, double-click to watch, wheel to scroll). User-initiated selection changes SHALL NOT be reverted by stale in-flight background polls and SHALL trigger a fresh refresh. Selecting watch (`Enter`, `w`, or double-click) SHALL suspend the TUI and hand off to read-only `taimux attach -w`, while `a` SHALL hand off to interactive `taimux attach`. On detach, the monitor SHALL resume cleanly and refresh state.
 
 #### Scenario: Dropping into read-only watch mode and returning to the board
 - **WHEN** the operator selects a session and presses `Enter` or `w`
@@ -84,6 +84,10 @@ The monitor SHALL support keyboard and SGR mouse navigation (click to select/foc
 #### Scenario: Selecting and scrolling with the mouse
 - **WHEN** the operator clicks a session row or scrolls the mouse wheel over the session list, events drawer, or clipped preview
 - **THEN** the monitor updates the active selection or scroll offset accordingly without sending any input to the monitored session
+
+#### Scenario: Selecting a session while a background refresh poll is in flight
+- **WHEN** a periodic background refresh poll is running for the previously selected session and the operator clicks or navigates to a different session before that poll completes
+- **THEN** the monitor keeps the operator's newly selected session active, discards the stale poll result, and immediately runs a fresh poll to update the preview and metadata for the newly selected session
 
 ### Requirement: Host-owned emergency termination using immutable session identity
 The monitor SHALL allow the operator to initiate emergency termination (`Ctrl+K`) for the selected session via an explicit confirmation prompt. Confirmed termination SHALL invoke host-owned teardown bound to the selected session's immutable session identity and namespace, refusing to terminate a replacement session that reused the same name.
