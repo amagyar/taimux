@@ -8,19 +8,20 @@
 
 - **BREAKING** (Go import path): Update the module path in `go.mod` from `github.com/adev/taimux` to `github.com/amagyar/taimux`.
 - Rewrite internal Go import paths across all source and test files (`cmd/`, `internal/`) from `github.com/adev/taimux/...` to `github.com/amagyar/taimux/...`.
-- Update `.goreleaser.yaml` `-ldflags` targets (`github.com/amagyar/taimux/internal/version.{Version,Commit,Date}`) and any tests or scripts that reference the old module path.
-- Optionally document `go install github.com/amagyar/taimux/cmd/taimux@latest` in `README.md` once the module path matches the public repository.
+- Update `.goreleaser.yaml` `-ldflags` targets (`github.com/amagyar/taimux/internal/version.{Version,Commit,Date}`).
+- Add a guardrail assertion in `cmd/taimux/npm_test.go` verifying `.goreleaser.yaml` `-ldflags` target the exact module path declared in `go.mod`.
+- Out of scope (deferred): `debug.ReadBuildInfo()` fallback in `internal/version/version.go` and documenting `go install github.com/amagyar/taimux/cmd/taimux@latest` in `README.md` (to be added once a release tag is cut with the aligned module path).
 
 ## Capabilities
 
 ### New Capabilities
 
 ### Modified Capabilities
-<!-- No runtime behavior changes; this is a mechanical module-path refactor. Set `skip_specs: true` in `.openspec.yaml` when finalizing planning unless `package-distribution` is updated to require `go install` support. -->
+<!-- No runtime behavior changes; this is a mechanical module-path refactor (`skip_specs: true` in `.openspec.yaml`). -->
 
 ## Impact
 
 - Module manifest: `go.mod`
-- Go source and tests: ~63 files across `cmd/taimux` and `internal/*`
-- Release build configuration: `.goreleaser.yaml` (`ldflags`), `cmd/taimux/release_integrity_test.go` (if module path is asserted)
+- Go source and tests: 66 `.go` files across `cmd/taimux` and `internal/*`
+- Release build configuration and guardrail test: `.goreleaser.yaml` (`ldflags`), `cmd/taimux/npm_test.go`
 - Downstream Go importers (if any pre-`1.0` consumers import `github.com/adev/taimux`)
