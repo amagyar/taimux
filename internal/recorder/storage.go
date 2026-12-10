@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/adev/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/config"
 )
 
 const (

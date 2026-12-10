@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adev/taimux/internal/app"
-	"github.com/adev/taimux/internal/config"
-	"github.com/adev/taimux/internal/render"
-	"github.com/adev/taimux/internal/sandbox"
-	"github.com/adev/taimux/internal/tmux"
-	"github.com/adev/taimux/internal/version"
+	"github.com/amagyar/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/version"
 )
 
 // Server implements a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.

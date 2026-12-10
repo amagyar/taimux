@@ -1,4 +1,4 @@
-module github.com/adev/taimux
+module github.com/amagyar/taimux
 
 go 1.26.0
 

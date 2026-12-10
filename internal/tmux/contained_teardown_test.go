@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/sandbox"
 )
 
 func TestLiveDaemonInclusiveTeardownAndMixedNamespaceKillAll(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/adev/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/render"
 )
 
 func TestCropTextRegionASCIIAndWideUnicode(t *testing.T) {

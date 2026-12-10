@@ -9,10 +9,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/adev/taimux/internal/app"
-	"github.com/adev/taimux/internal/config"
-	"github.com/adev/taimux/internal/monitor"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/monitor"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 func newTopCmd(rootOpts *rootOptions) *cobra.Command {

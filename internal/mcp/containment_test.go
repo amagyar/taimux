@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/config"
-	"github.com/adev/taimux/internal/sandbox"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 func TestMCPStartContainmentValidation(t *testing.T) {

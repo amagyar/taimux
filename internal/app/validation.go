@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/adev/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/render"
 )
 
 func validateObservation(waitFor, waitForNew, waitForGone string, settle, timeout time.Duration, scrollback int) error {

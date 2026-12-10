@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adev/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/sandbox"
 )
 
 // Client manages interactions with an isolated tmux server socket.

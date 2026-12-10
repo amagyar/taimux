@@ -146,6 +146,22 @@ func TestGoReleaserAndReleaseWorkflowConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	goModBytes, err := os.ReadFile(filepath.Join(repoRoot, "go.mod"))
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	var modulePath string
+	for _, line := range strings.Split(string(goModBytes), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "module" {
+			modulePath = fields[1]
+			break
+		}
+	}
+	if modulePath == "" {
+		t.Fatal("go.mod missing module directive")
+	}
+
 	goreleaserBytes, err := os.ReadFile(filepath.Join(repoRoot, ".goreleaser.yaml"))
 	if err != nil {
 		t.Fatalf("read .goreleaser.yaml: %v", err)
@@ -161,7 +177,9 @@ func TestGoReleaserAndReleaseWorkflowConfig(t *testing.T) {
 		"linux",
 		"amd64",
 		"arm64",
-		"internal/version.Version",
+		"-X " + modulePath + "/internal/version.Version=",
+		"-X " + modulePath + "/internal/version.Commit=",
+		"-X " + modulePath + "/internal/version.Date=",
 		"brews:",
 		"homebrew-tap",
 	} {

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/config"
-	"github.com/adev/taimux/internal/recorder"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/recorder"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 func TestMCPRecordingParityWithSharedService(t *testing.T) {

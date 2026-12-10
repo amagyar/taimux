@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/app"
 )
 
 func TestCLIFormatValidationAndJSONErrors(t *testing.T) {

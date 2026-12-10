@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/adev/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/app"
 )
 
 // Serve owns closable input transports for the duration of this call. EOF and

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/app"
-	"github.com/adev/taimux/internal/render"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/tmux"
 	"golang.org/x/sys/unix"
 )
 

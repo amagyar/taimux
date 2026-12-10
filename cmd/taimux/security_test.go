@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 func TestDoctorReportsLegacyProtection(t *testing.T) {

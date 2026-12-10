@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/recorder"
-	"github.com/adev/taimux/internal/tmux"
-	"github.com/adev/taimux/internal/version"
+	"github.com/amagyar/taimux/internal/recorder"
+	"github.com/amagyar/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/version"
 )
 
 func requireUnixSocketForCLI(t *testing.T) {

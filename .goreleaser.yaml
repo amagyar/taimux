@@ -19,9 +19,9 @@ builds:
       - arm64
     ldflags:
       - -s -w
-      - -X github.com/adev/taimux/internal/version.Version={{.Version}}
-      - -X github.com/adev/taimux/internal/version.Commit={{.Commit}}
-      - -X github.com/adev/taimux/internal/version.Date={{.Date}}
+      - -X github.com/amagyar/taimux/internal/version.Version={{.Version}}
+      - -X github.com/amagyar/taimux/internal/version.Commit={{.Commit}}
+      - -X github.com/amagyar/taimux/internal/version.Date={{.Date}}
 
 archives:
   - id: default

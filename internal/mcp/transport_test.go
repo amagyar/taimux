@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/app"
-	"github.com/adev/taimux/internal/config"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 func runtimeServer(t *testing.T) *Server {

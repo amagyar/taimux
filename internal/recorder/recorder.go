@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/adev/taimux/internal/config"
-	"github.com/adev/taimux/internal/render"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 // SessionMeta stores metadata in `<output_dir>/runs/<run_id>/meta.json`.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adev/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/sandbox"
 )
 
 // ExecContained executes a stateful shell command inside a full-containment session

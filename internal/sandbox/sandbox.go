@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/adev/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/config"
 )
 
 const (

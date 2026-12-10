@@ -10,7 +10,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/adev/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/sandbox"
 )
 
 type containerTransport struct {

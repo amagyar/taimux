@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/adev/taimux/internal/recorder"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/recorder"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 const DefaultOutputLimit int64 = 256 << 20

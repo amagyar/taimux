@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 func TestControllerClientProcess(t *testing.T) {

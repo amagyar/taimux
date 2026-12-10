@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adev/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/sandbox"
 )
 
 // SessionInfo describes an active taimux session.

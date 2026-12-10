@@ -17,14 +17,14 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/adev/taimux/internal/app"
-	"github.com/adev/taimux/internal/config"
-	"github.com/adev/taimux/internal/mcp"
-	"github.com/adev/taimux/internal/recorder"
-	"github.com/adev/taimux/internal/render"
-	"github.com/adev/taimux/internal/sandbox"
-	"github.com/adev/taimux/internal/tmux"
-	"github.com/adev/taimux/internal/version"
+	"github.com/amagyar/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/mcp"
+	"github.com/amagyar/taimux/internal/recorder"
+	"github.com/amagyar/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/version"
 )
 
 // ExitCodeError carries a non-zero exit status from `taimux exec`.

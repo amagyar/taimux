@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/app"
-	"github.com/adev/taimux/internal/recorder"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/recorder"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 func TestCollectorMultiNamespaceBadgesJobsAndIsolation(t *testing.T) {

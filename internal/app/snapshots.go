@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adev/taimux/internal/render"
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/tmux"
 )
 
 const (

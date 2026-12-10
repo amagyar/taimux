@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adev/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/render"
 )
 
 // SendOptions configures interactive keystroke injection and post-send waiting.

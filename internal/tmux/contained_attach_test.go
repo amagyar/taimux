@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/sandbox"
 )
 
 func TestWatchInputFilterStateMachine(t *testing.T) {

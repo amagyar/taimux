@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/config"
+	"github.com/amagyar/taimux/internal/config"
 )
 
 func TestInitSessionPreservesExistingData(t *testing.T) {

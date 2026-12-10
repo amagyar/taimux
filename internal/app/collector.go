@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/adev/taimux/internal/tmux"
+	"github.com/amagyar/taimux/internal/tmux"
 	"golang.org/x/sys/unix"
 )
 

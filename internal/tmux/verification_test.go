@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adev/taimux/internal/sandbox"
+	"github.com/amagyar/taimux/internal/sandbox"
 	"golang.org/x/sys/unix"
 )
 

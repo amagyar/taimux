@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/adev/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/render"
 )
 
 // DisplayWidth returns the terminal cell width of s using the same grapheme-cluster

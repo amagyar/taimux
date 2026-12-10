@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adev/taimux/internal/app"
-	"github.com/adev/taimux/internal/render"
+	"github.com/amagyar/taimux/internal/app"
+	"github.com/amagyar/taimux/internal/render"
 )
 
 func jobToolDefinitions() []ToolDefinition {
